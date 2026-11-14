@@ -3,12 +3,13 @@
 
 import asyncio
 import contextlib
+import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -113,6 +114,9 @@ async def test_dev_injects_trusted_roots_and_runtime_environment(tmp_path, monke
     monkeypatch.setattr(dev, "os_server_command", lambda _: ["ghrah-subject-host"])
     monkeypatch.setattr(dev, "_dev_webui_root", lambda _: tmp_path)
     assert await dev._serve_dev(context, open_browser=False) == 1
+    # 子进程输出目标已接线，并在退出时关闭
+    assert options["os_output"] is not None
+    assert options["os_output"].closed is True
     environment = options["os_env"]
     assert environment["GHRAH_DATA_ROOT"] == str(layout.data)
     assert environment["GHRAH_DISTRO_ROOT"] == str(layout.root)
@@ -121,6 +125,35 @@ async def test_dev_injects_trusted_roots_and_runtime_environment(tmp_path, monke
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX 子进程等待回收状态")
+def test_dev_child_log_appends_to_session_log(tmp_path):
+    """两次 dev 会话共用同一日志文件（追加写，与 start 的 token 日志同构）。"""
+    layout = DistroLayout(tmp_path / "instance")
+    target = BootTarget("instance", "g1", layout.current, layout, DistroToml())
+    context = dev.DevContext(target, tmp_path / "repo")
+    first = dev._open_dev_child_log(context)
+    assert first is not None
+    first.write(b"INFO: first request\n")
+    first.close()
+    second = dev._open_dev_child_log(context)
+    assert second is not None
+    second.write(b"INFO: second request\n")
+    second.close()
+    assert (context.dev_root / dev.LOGFILE).read_bytes() == (
+        b"INFO: first request\nINFO: second request\n"
+    )
+
+
+def test_dev_child_log_degrades_when_open_fails(tmp_path, caplog):
+    """日志不可写只告警、不阻断：返回 None，由子进程退回继承终端。"""
+    layout = DistroLayout(tmp_path / "instance")
+    target = BootTarget("instance", "g1", layout.current, layout, DistroToml())
+    context = dev.DevContext(target, tmp_path / "repo")
+    with patch("ghrah_toolchain.dev.Path.open", side_effect=OSError("no space")):
+        with caplog.at_level(logging.WARNING, logger="ghrah_toolchain.dev"):
+            assert dev._open_dev_child_log(context) is None
+    assert any("dev 日志文件不可用" in r.message for r in caplog.records)
+
+
 def test_dev_stop_treats_exited_child_awaiting_reap_as_stopped(tmp_path):
     layout = DistroLayout(tmp_path / "instance")
     target = BootTarget("instance", "g1", layout.current, layout, DistroToml())

@@ -281,6 +281,76 @@ async def test_wait_webui_port_released_quick_when_free() -> None:
 # ── OS 子进程 spawn/收束（out-of-process 新增用例） ──────────
 
 
+async def test_start_os_child_output_lands_in_log_file(tmp_path: Path, free_port_factory) -> None:
+    """给定 ``os_output`` 时，子进程 stdout/stderr 都写进该文件（dev 日志捕获）。"""
+    port = free_port_factory()
+    log_path = tmp_path / "dev.log"
+    output = log_path.open("ab")
+    script = (
+        "import sys,threading,time\n"
+        "from http.server import BaseHTTPRequestHandler,HTTPServer\n"
+        f"PORT={port}\n"
+        "print('READY-LINE', flush=True)\n"
+        "print('STDERR-LINE', file=sys.stderr, flush=True)\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200); self.end_headers(); self.wfile.write(b'{}')\n"
+        "    def log_message(self,*a): pass\n"
+        "srv=HTTPServer(('127.0.0.1',PORT),H)\n"
+        "threading.Thread(target=srv.serve_forever,daemon=True).start()\n"
+        "time.sleep(60)\n"
+    )
+    stack = BootStack(
+        StackConfig(open_browser=False, subject_port=port),
+        os_command=[sys.executable, "-u", "-c", script],
+        os_output=output,
+    )
+    await stack.start()
+    try:
+        content = ""
+        for _ in range(50):
+            content = log_path.read_text(encoding="utf-8", errors="replace")
+            if "STDERR-LINE" in content:
+                break
+            time.sleep(0.1)
+        assert "READY-LINE" in content
+        assert "STDERR-LINE" in content
+    finally:
+        await stack.stop()
+        output.close()
+
+
+async def test_start_os_inherits_terminal_without_output(tmp_path: Path, free_port_factory) -> None:
+    """缺省不传 ``os_output`` 时保持旧行为：子进程继承终端（stdout/stderr 为 None）。"""
+    captured: dict = {}
+
+    class FakeProc:
+        pid = 4242
+        returncode = None
+
+        def poll(self):
+            return None
+
+    def fake_popen(command, **kwargs):
+        captured.update(kwargs)
+        return FakeProc()
+
+    async def fake_wait_for_server(*args, **kwargs):
+        return None
+
+    stack = BootStack(
+        StackConfig(open_browser=False, subject_port=free_port_factory()),
+        os_command=["ghrah-subject-host"],
+    )
+    with (
+        patch("ghrah_toolchain.lifecycle.subprocess.Popen", side_effect=fake_popen),
+        patch("ghrah_toolchain.lifecycle.wait_for_server", new=fake_wait_for_server),
+    ):
+        await stack._start_os()
+    assert captured["stdout"] is None
+    assert captured["stderr"] is None
+
+
 class _HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 - http.server 约定
         self.send_response(200)

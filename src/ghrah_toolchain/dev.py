@@ -42,6 +42,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 from ghrah_toolchain.boot import (
     _ENV_SERVER_HOST,
@@ -102,7 +103,7 @@ DEPS_FILES = (
     "pnpm-workspace.yaml",
 )
 WEBUI_UNIT = "ghrah-observer-webui"
-# dev 会话自身的日志（与 start 的 <distro>/logs/<token>.log 对齐）
+# dev 会话日志（监督侧 INFO + 子进程输出；与 start 的 <distro>/logs/<token>.log 对齐）
 LOGFILE = "dev.log"
 
 
@@ -596,6 +597,23 @@ def _dev_webui_root(ctx: DevContext) -> Path:
 # ── 起服（前台监督，镜像 run_boot 但钉 .dev/gen） ─────────────
 
 
+def _open_dev_child_log(ctx: DevContext) -> IO[bytes] | None:
+    """打开 dev 会话的子进程输出目标：追加写 ``.dev/dev.log``。
+
+    与 ``ghrah start`` 的 ``<distro>/logs/<token>.log`` 对齐——监督侧日志与
+    子进程（uvicorn/subject）的 stdout/stderr 落进同一文件，让「前端点了什么、
+    服务端回了什么」可以直接从文件审计，而不用翻终端滚屏。日志是补充手段、
+    不是必需品：打不开只告警，子进程退回继承终端，绝不让写日志拖垮起服。
+    """
+    log_path = ctx.dev_root / LOGFILE
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        return log_path.open("ab")
+    except OSError:
+        logger.warning("dev 日志文件不可用，后端输出仅到控制台: %s", log_path, exc_info=True)
+        return None
+
+
 async def _serve_dev(ctx: DevContext, *, open_browser: bool) -> int:
     data_root = resolve_data_root(ctx.layout, ctx.toml)
     ensure_data_dirs(data_root)
@@ -616,11 +634,13 @@ async def _serve_dev(ctx: DevContext, *, open_browser: bool) -> int:
         raise ToolchainError("runtime.env 与工具链管理的数据路径或端口配置冲突")
     os_env.update(ctx.toml.environment)
     webui_root = _dev_webui_root(ctx)
+    child_log = _open_dev_child_log(ctx)
     stack = BootStack(
         config,
         os_command=os_server_command(ctx.gen),
         os_cwd=ctx.gen,
         os_env=os_env,
+        os_output=child_log,
         webui_static_root=webui_root,
         webui_ws_url=config.subject_ws_url(),
     )
@@ -694,6 +714,9 @@ async def _serve_dev(ctx: DevContext, *, open_browser: bool) -> int:
             pidfile.unlink()
             request.unlink(missing_ok=True)
         await asyncio.shield(stack.stop())
+        if child_log is not None:
+            with contextlib.suppress(OSError):
+                child_log.close()
 
 
 # ── 命令面 ───────────────────────────────────────────────────
@@ -863,7 +886,9 @@ def _setup_dev_session_io(ctx: DevContext) -> None:
        ``[dev] ...`` 一行都不会及时出现，而子进程（uvicorn）因继承 fd 立刻可见，
        观感就是"卡住且没有日志"。
     2. ``start`` 的后台会话有 ``<distro>/logs/<token>.log``；dev 此前不留任何日志
-       文件。这里挂一个 INFO 级 FileHandler，把监督侧的 INFO 记录留下来。
+       文件。这里挂一个 INFO 级 FileHandler，把监督侧的 INFO 记录留下来；子进程
+       （后端／前端 dev server）的输出另由 :func:`_open_dev_child_log` 追加进同一
+       文件，两边各持独立 fd、以追加模式写入。
     3. 日志文件是**补充手段、不是必需品**：``delay=True`` 惰性打开，且打不开就
        只告警——绝不让「写不了日志」把 ``dev down`` 这类命令一起弄挂。
     """

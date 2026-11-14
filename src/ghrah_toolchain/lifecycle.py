@@ -31,6 +31,7 @@ import time
 from dataclasses import dataclass
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import IO
 
 from ghrah_toolchain.health import wait_for_server
 from ghrah_toolchain.materialize import pnpm_command
@@ -224,6 +225,12 @@ class BootStack:
 
     所有资源在 ``stop()`` 中逆序释放（webui → OS）；重复 ``stop()`` 幂等；
     未 ``start()`` 即 ``stop()`` 不抛。
+
+    ``os_output`` 是可选的子进程输出目标（已打开的文件对象，通常以追加模式
+    打开）。缺省 ``None`` 表示子进程继承当前进程的 stdout/stderr——前台
+    ``dev run`` 的终端观感；``ghrah start`` 的后台监督者由启动方把自身 stdout
+    重定向到会话日志，子进程随之继承。传入该参数则子进程 stdout/stderr 直接
+    写入它（stderr 并入 stdout），用于 dev 会话把请求日志落进 ``.dev/dev.log``。
     """
 
     def __init__(
@@ -233,6 +240,7 @@ class BootStack:
         os_command: list[str] | None = None,
         os_cwd: Path | None = None,
         os_env: dict[str, str] | None = None,
+        os_output: IO[bytes] | None = None,
         webui_dir: Path | None = None,
         webui_static_root: Path | None = None,
         webui_ws_url: str | None = None,
@@ -246,6 +254,7 @@ class BootStack:
         self._os_command = os_command
         self._os_cwd = os_cwd
         self._os_env = os_env
+        self._os_output = os_output
         self._os_control = None
         self._webui_dir = webui_dir
         self._webui_static_root = webui_static_root
@@ -337,8 +346,8 @@ class BootStack:
             self._os_command,
             cwd=str(self._os_cwd) if self._os_cwd is not None else None,
             env=env,
-            stdout=None,
-            stderr=None,
+            stdout=self._os_output,
+            stderr=subprocess.STDOUT if self._os_output is not None else None,
             **process_options,
         )
         logger.info(
@@ -459,8 +468,8 @@ class BootStack:
             command,
             cwd=str(webui_dir),
             env=env,
-            stdout=None,
-            stderr=None,
+            stdout=self._os_output,
+            stderr=subprocess.STDOUT if self._os_output is not None else None,
             **popen_kwargs,
         )
         logger.info(
