@@ -122,7 +122,12 @@ def test_ensure_ability_dir_creates_distro_store(tmp_path: Path) -> None:
     ensure_ability_dir(layout)
 
 
-def _subject_env(tmp_path: Path, user_env: dict[str, str] | None = None) -> dict[str, str]:
+def _subject_env(
+    tmp_path: Path,
+    user_env: dict[str, str] | None = None,
+    *,
+    webui_port: int | None = None,
+) -> dict[str, str]:
     layout = DistroLayout(root=tmp_path / "generic")
     return build_subject_env(
         layout=layout,
@@ -131,6 +136,7 @@ def _subject_env(tmp_path: Path, user_env: dict[str, str] | None = None) -> dict
         host="127.0.0.1",
         port=4112,
         user_env=user_env or {},
+        webui_port=webui_port,
     )
 
 
@@ -155,6 +161,48 @@ def test_build_subject_env_rejects_managed_path_override(tmp_path: Path) -> None
 
     with pytest.raises(ToolchainError, match="runtime.env"):
         _subject_env(tmp_path, {"GHRAH_SUBJECT_DB_PATH": "/tmp/another.db"})
+
+
+def test_build_subject_env_merges_webui_cors_origin(tmp_path: Path) -> None:
+    """提供 webui_port 时，CORS 白名单合并进 http://localhost:<webui_port>。"""
+    env = _subject_env(tmp_path, webui_port=5175)
+    assert env["GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS"] == "http://localhost:5175"
+
+
+def test_build_subject_env_merges_cors_origin_into_user_list(tmp_path: Path) -> None:
+    """用户显式配置 CORS 白名单时追加而非覆盖，条目去重保序。"""
+    env = _subject_env(
+        tmp_path,
+        {"GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS": "http://localhost:5173, http://example.com"},
+        webui_port=5175,
+    )
+    assert (
+        env["GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS"]
+        == "http://localhost:5173,http://example.com,http://localhost:5175"
+    )
+
+
+def test_build_subject_env_cors_origin_no_duplicate(tmp_path: Path) -> None:
+    """webui origin 已在用户白名单中时不重复追加。"""
+    env = _subject_env(
+        tmp_path,
+        {"GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS": "http://localhost:5175"},
+        webui_port=5175,
+    )
+    assert env["GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS"] == "http://localhost:5175"
+
+
+def test_build_subject_env_without_webui_keeps_cors_key_untouched(tmp_path: Path) -> None:
+    """--no-webui（webui_port=None）时不写 CORS 键，用户配置原样透传。"""
+    user_value = "http://example.com"
+    env = _subject_env(
+        tmp_path,
+        {"GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS": user_value},
+        webui_port=None,
+    )
+    assert env["GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS"] == user_value
+    env = _subject_env(tmp_path, webui_port=None)
+    assert "GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS" not in env
 
 
 def test_resolve_data_root_override(tmp_path: Path) -> None:

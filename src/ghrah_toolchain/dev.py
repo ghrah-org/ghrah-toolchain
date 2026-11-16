@@ -632,6 +632,7 @@ async def _serve_dev(ctx: DevContext, *, open_browser: bool) -> int:
         host=config.host,
         port=sport,
         user_env=ctx.toml.environment,
+        webui_port=wport,
     )
     webui_root = _dev_webui_root(ctx)
     child_log = _open_dev_child_log(ctx)

@@ -74,6 +74,7 @@ logger = logging.getLogger(__name__)
 
 _ENV_SERVER_HOST = "GHRAH_SUBJECT_SERVER_HOST"
 _ENV_SERVER_PORT = "GHRAH_SUBJECT_SERVER_PORT"
+_ENV_OBSERVER_CORS_ORIGINS = "GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS"
 
 _WEBUI_PACKAGE_RELPATH = ("ghrah-observer-webui", "packages", "observer-web")
 _SUPERVISOR_POLL_SECONDS = 0.5
@@ -308,12 +309,22 @@ def build_subject_env(
     host: str,
     port: int,
     user_env: dict[str, str],
+    webui_port: int | None = None,
 ) -> dict[str, str]:
     """组装 OS 子进程 env：数据面五项 + 端口 + 能力安装根默认值。
 
     能力安装根的默认值在**用户 env 之前**写入：``[runtime.env]`` 覆盖它（多发行版
     共享一份存储根是合法部署），但覆盖不了数据面路径与端口——那些由工具链管理，
     同名冲突直接报错。
+
+    观测端 CORS 白名单（``GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS``）：提供
+    ``webui_port`` 时，工具链把 ``http://localhost:<webui_port>`` 合并进白名单
+    （去重保序）。前端页面由工具链按该端口 serve，浏览器以
+    ``http://localhost:<webui_port>`` 为 Origin 发起预检；端口不在 Subject 的
+    默认白名单（5173/5180）时，预检会被 CORSMiddleware 拒为 400，前端表现为
+    无法连接后端。用户已在 ``[runtime.env]`` 显式配置该键时，在其列表**追加**
+    工具链管理的 origin（用户条目不丢失）；``webui_port`` 为 ``None``
+    （``--no-webui`` 纯后端）时不动该键。
 
     Args:
         layout: 目标发行版的磁盘布局。
@@ -322,6 +333,7 @@ def build_subject_env(
         host: 绑定主机。
         port: subject 端口。
         user_env: ``distro.toml`` 的 ``[runtime.env]``。
+        webui_port: 前端页面端口（工具链管理）；``None`` 表示不起前端。
 
     Returns:
         可直接交给子进程的 env。
@@ -336,9 +348,34 @@ def build_subject_env(
     }
     if user_env.keys() & os_env.keys():
         raise ToolchainError("runtime.env 与工具链管理的数据路径或端口配置冲突")
+    merged_user_env = dict(user_env)
+    if webui_port is not None:
+        merged_user_env[_ENV_OBSERVER_CORS_ORIGINS] = _merge_cors_origins(
+            merged_user_env.get(_ENV_OBSERVER_CORS_ORIGINS, ""),
+            webui_port,
+        )
     os_env.update(build_ability_env(layout))
-    os_env.update(user_env)
+    os_env.update(merged_user_env)
     return os_env
+
+
+def _merge_cors_origins(user_value: str, webui_port: int) -> str:
+    """把工具链管理的 webui origin 合并进用户 CORS 白名单（去重保序）。
+
+    Args:
+        user_value: 用户在 ``[runtime.env]`` 配置的原始值（空串表示未配置）。
+        webui_port: 工具链管理的前端端口。
+
+    Returns:
+        逗号分隔、去重保序的白名单字符串；用户条目在前，webui origin
+        已存在时不重复追加。
+    """
+    managed = f"http://localhost:{webui_port}"
+    items = [item.strip() for item in user_value.split(",") if item.strip()]
+    if managed in items:
+        return ",".join(items)
+    items.append(managed)
+    return ",".join(items)
 
 
 async def run_boot(
@@ -399,6 +436,7 @@ async def run_boot(
         host=config.host,
         port=sport,
         user_env=target.distro_toml.environment,
+        webui_port=None if no_webui else wport,
     )
     # 形态判定装配：--webui-dev 显式走开发域；否则静态 serve 基座 dist。
     webui_kwargs: dict[str, object] = {}
