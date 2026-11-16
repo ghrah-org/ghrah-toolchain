@@ -423,7 +423,7 @@ async def run_boot(
     sport = subject_port if subject_port is not None else target.distro_toml.subject_port
     wport = webui_port if webui_port is not None else target.distro_toml.webui_port
     config = StackConfig(
-        host=DEFAULT_HOST,
+        host=os.environ.get("GHRAH_BOOT_HOST", DEFAULT_HOST),
         subject_port=sport,
         webui_port=wport,
         open_browser=not no_browser and not no_webui,

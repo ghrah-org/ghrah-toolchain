@@ -619,7 +619,7 @@ async def _serve_dev(ctx: DevContext, *, open_browser: bool) -> int:
     sport = ctx.toml.subject_port
     wport = ctx.toml.webui_port
     config = StackConfig(
-        host=DEFAULT_HOST,
+        host=os.environ.get("GHRAH_BOOT_HOST", DEFAULT_HOST),
         subject_port=sport,
         webui_port=wport,
         open_browser=open_browser,
