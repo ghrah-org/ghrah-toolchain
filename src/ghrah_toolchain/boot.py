@@ -318,13 +318,15 @@ def build_subject_env(
     同名冲突直接报错。
 
     观测端 CORS 白名单（``GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS``）：提供
-    ``webui_port`` 时，工具链把 ``http://localhost:<webui_port>`` 合并进白名单
-    （去重保序）。前端页面由工具链按该端口 serve，浏览器以
-    ``http://localhost:<webui_port>`` 为 Origin 发起预检；端口不在 Subject 的
-    默认白名单（5173/5180）时，预检会被 CORSMiddleware 拒为 400，前端表现为
-    无法连接后端。用户已在 ``[runtime.env]`` 显式配置该键时，在其列表**追加**
-    工具链管理的 origin（用户条目不丢失）；``webui_port`` 为 ``None``
-    （``--no-webui`` 纯后端）时不动该键。
+    ``webui_port`` 时，工具链把 ``http://localhost:<webui_port>`` 与
+    ``http://127.0.0.1:<webui_port>`` 两种回环写法都合并进白名单（去重保序）。
+    前端页面由工具链按该端口 serve，浏览器以页面实际使用的写法为 Origin 发起
+    预检；``ghrah status`` 报 ``http://127.0.0.1:<webui_port>``，而工具链自动
+    打开与文档用 ``http://localhost:<webui_port>``，两种写法都必须命中。端口不在
+    Subject 的默认白名单（5173/5180）时，预检会被 CORSMiddleware 拒为 400，
+    前端表现为无法连接后端（WebSocket 仍连得上，REST 面全不可用）。用户已在
+    ``[runtime.env]`` 显式配置该键时，在其列表**追加**工具链管理的 origin（用户
+    条目不丢失）；``webui_port`` 为 ``None``（``--no-webui`` 纯后端）时不动该键。
 
     Args:
         layout: 目标发行版的磁盘布局。
@@ -359,22 +361,38 @@ def build_subject_env(
     return os_env
 
 
+def _managed_webui_origins(webui_port: int) -> tuple[str, ...]:
+    """工具链管理的 webui loopback origins（localhost 与 127.0.0.1 等义）。
+
+    浏览器按页面实际使用的写法发送 ``Origin``：``ghrah status`` 报
+    ``http://127.0.0.1:<port>``，工具链自动打开与文档用
+    ``http://localhost:<port>``。只登记其中一种，另一种写法的页面预检会被
+    CORSMiddleware 拒为 400。两者只指向本机回环，不扩大信任面。
+
+    Args:
+        webui_port: 工具链管理的前端端口。
+
+    Returns:
+        两种回环写法的 origin 元组（localhost 在前）。
+    """
+    return (f"http://localhost:{webui_port}", f"http://127.0.0.1:{webui_port}")
+
+
 def _merge_cors_origins(user_value: str, webui_port: int) -> str:
-    """把工具链管理的 webui origin 合并进用户 CORS 白名单（去重保序）。
+    """把工具链管理的 webui origins 合并进用户 CORS 白名单（去重保序）。
 
     Args:
         user_value: 用户在 ``[runtime.env]`` 配置的原始值（空串表示未配置）。
         webui_port: 工具链管理的前端端口。
 
     Returns:
-        逗号分隔、去重保序的白名单字符串；用户条目在前，webui origin
-        已存在时不重复追加。
+        逗号分隔、去重保序的白名单字符串；用户条目在前，缺失的 webui
+        origin 追加在后，已存在的写法不重复追加。
     """
-    managed = f"http://localhost:{webui_port}"
     items = [item.strip() for item in user_value.split(",") if item.strip()]
-    if managed in items:
-        return ",".join(items)
-    items.append(managed)
+    for managed in _managed_webui_origins(webui_port):
+        if managed not in items:
+            items.append(managed)
     return ",".join(items)
 
 

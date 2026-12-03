@@ -164,9 +164,14 @@ def test_build_subject_env_rejects_managed_path_override(tmp_path: Path) -> None
 
 
 def test_build_subject_env_merges_webui_cors_origin(tmp_path: Path) -> None:
-    """提供 webui_port 时，CORS 白名单合并进 http://localhost:<webui_port>。"""
+    """提供 webui_port 时，两种回环写法都合并进 CORS 白名单。
+
+    ``ghrah status`` 报 127.0.0.1，工具链打开/文档用 localhost，缺一即 400。
+    """
     env = _subject_env(tmp_path, webui_port=5175)
-    assert env["GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS"] == "http://localhost:5175"
+    assert (
+        env["GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS"] == "http://localhost:5175,http://127.0.0.1:5175"
+    )
 
 
 def test_build_subject_env_merges_cors_origin_into_user_list(tmp_path: Path) -> None:
@@ -178,18 +183,28 @@ def test_build_subject_env_merges_cors_origin_into_user_list(tmp_path: Path) -> 
     )
     assert (
         env["GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS"]
-        == "http://localhost:5173,http://example.com,http://localhost:5175"
+        == "http://localhost:5173,http://example.com,http://localhost:5175,http://127.0.0.1:5175"
     )
 
 
 def test_build_subject_env_cors_origin_no_duplicate(tmp_path: Path) -> None:
-    """webui origin 已在用户白名单中时不重复追加。"""
+    """已存在的回环写法不重复追加。"""
     env = _subject_env(
         tmp_path,
         {"GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS": "http://localhost:5175"},
         webui_port=5175,
     )
-    assert env["GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS"] == "http://localhost:5175"
+    assert (
+        env["GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS"] == "http://localhost:5175,http://127.0.0.1:5175"
+    )
+    env = _subject_env(
+        tmp_path,
+        {"GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS": ("http://127.0.0.1:5175,http://localhost:5175")},
+        webui_port=5175,
+    )
+    assert (
+        env["GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS"] == "http://127.0.0.1:5175,http://localhost:5175"
+    )
 
 
 def test_build_subject_env_without_webui_keeps_cors_key_untouched(tmp_path: Path) -> None:
