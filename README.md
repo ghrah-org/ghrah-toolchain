@@ -250,7 +250,7 @@ ghrah dev reset             # 清空 .dev（含产物），下次必然全量
 [dev]   运行日志  <安装域>/<实例>/.dev/dev.log
 ```
 
-浏览器默认自动打开同 `start`；要关掉用 `--no-browser`。Subject 与前端子进程的输出直接继承当前终端（含 uvicorn 的就绪行与请求日志），监督侧的 INFO 记录另写入 `.dev/dev.log`。
+浏览器默认自动打开，与 `start` 一致。可用 `--no-browser` 关闭。Subject 与前端子进程的 stdout/stderr（含 uvicorn 的就绪行与请求日志）和监督侧的 INFO 记录追加写入 `.dev/dev.log`。日志文件打不开时，子进程输出回到当前终端。日志跨会话追加，无自动轮转。`dev reset` 会连同构建产物一起删除日志。
 
 增量维度是「包」：每个 Python 包（当前 `ghrah-kernel`／`ghrah-core`／`ghrah-protocol`／`ghrah-plugin`／`ghrah-taskstore`／`ghrah-subject` 六包）的 wheel 各算一个指纹单元，依赖闭包（`.python-version`／`pyproject.toml`／`uv.lock`／`pnpm-lock.yaml`／`pnpm-workspace.yaml`）与 webui 各算一个。只改某个 Python 包时仅重编该 wheel 并强制重装进 dev venv；依赖或 webui 变动走全量重建（解释器版本变化也算依赖变动）。首次必然全量（含 pnpm 打包，约几分钟）。
 
