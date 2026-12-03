@@ -9,7 +9,7 @@
 
 > 本工具链取代已冻结的 [`ghrah-bootloader`](https://github.com/ghrah/ghrah-bootloader)。旧 `boot` / `runtime` 命令只在迁移期保留兼容语义；新脚本与文档请使用 `ghrah`。
 
-需要 Python **3.15.1 或更新版本**。推荐使用 uv 进行开发与构建；前端构建还需要 pnpm 和 Node ≥26。工具链自身的 Python 版本与被部署发行版的 Python 环境分别管理。
+工具链支持 Python **3.15.x**，开发环境默认使用 **3.15.2**。推荐使用 uv 进行开发与构建；前端构建还需要 pnpm 和 Node ≥26。工具链自身的 Python 版本与被部署发行版的 Python 环境分别管理。
 
 **从源码仓库安装／更新需要系统 Git**，以及构建所需的 uv、pnpm 和 Node。Git 不需要成为所有用户命令的依赖：已安装实例的 start/stop/status/logs 直接使用安装产物。缺少 Git 时源码安装会给出提示，`self doctor` 可查看依赖路径；工具链不自动安装系统 Git。
 
@@ -49,7 +49,7 @@ ghrah distro install local --repo /path/to/ghrah-monorepo --ref commit:COMMIT
 ## 安装与开发
 
 ```sh
-uv python install 3.15.1
+uv python install 3.15.2
 uv sync --group dev
 uv run ghrah --version
 uv run python -m ghrah_toolchain --help
