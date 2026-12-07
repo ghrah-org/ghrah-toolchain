@@ -142,12 +142,12 @@ class BootTarget:
 
 
 def os_server_entry(generation_root: Path) -> Path:
-    """代内宿主入口路径（入口名来自代内 catalog；无 catalog 的旧代回落兼容入口）。"""
+    """解析交付记录或 catalog 声明的组合代宿主入口。"""
     return _venv_entry(generation_root / "env" / ".venv", host_entry_name(generation_root))
 
 
 def os_server_command(generation_root: Path) -> list[str]:
-    """OS 进程命令：代内宿主入口（入口名读 catalog；不做启动冒烟）。"""
+    """定位可启动的组合代宿主入口。"""
     server = os_server_entry(generation_root)
     if not server.is_file():
         raise ToolchainError(f"后端启动程序缺失: {server}（运行环境尚未准备好，请先完成安装）")

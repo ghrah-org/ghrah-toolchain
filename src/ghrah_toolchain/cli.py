@@ -372,6 +372,8 @@ def _cmd_build(args: argparse.Namespace) -> int:
     print(f"依赖版本清单: {result.pins_file}")
     if result.catalog is not None:
         print(f"代内目录: {result.catalog}（发行版 {result.distro}）")
+    elif result.distro is not None:
+        print(f"发行记录: release.json（发行版 {result.distro}）")
     else:
         print("代内目录: 未生成（旧版源码）")
     if args.no_verify:
@@ -626,8 +628,12 @@ def _cmd_self_status(args: argparse.Namespace) -> int:
 
 def _cmd_manifest(args: argparse.Namespace) -> int:
     from ghrah_toolchain.manifest import load_manifest
+    from ghrah_toolchain.release import plan_release
 
     manifest = load_manifest(args.manifest_path)
+    for name, declaration in manifest.data["distro"].items():
+        if "release" in declaration:
+            plan_release(manifest, name)
     if args.json or args.command == "metadata":
         print(
             json.dumps(

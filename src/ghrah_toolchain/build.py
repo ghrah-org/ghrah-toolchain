@@ -25,6 +25,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -34,14 +35,32 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from packaging.utils import InvalidWheelFilename, canonicalize_name, parse_wheel_filename
+from packaging.version import Version
+
 from ghrah_toolchain import __version__
 from ghrah_toolchain.errors import BuildError
 from ghrah_toolchain.materialize import (
     CATALOG_FILE,
     LEGACY_ENTRY_POINT,
     RUNTIME_PYTHON,
+    _venv_entry,
+    _venv_python,
     pnpm_command,
     runtime_python,
+)
+from ghrah_toolchain.release import (
+    RELEASE_ARTIFACT_SCHEMA,
+    RELEASE_FILE,
+    WEB_DIRECTORY,
+    ReleaseComponent,
+    ReleasePlan,
+    asset_digests,
+    probe_command,
+    release_sha256,
+    render_release,
+    resolve_release,
+    verify_release,
 )
 
 logger = logging.getLogger(__name__)
@@ -225,15 +244,21 @@ def _build_into(repo: Path, sha: str, staging: Path, *, distro: str | None) -> B
     wheels_dir = staging / "wheels"
     tarballs_dir = staging / "tarballs"
     src = _archive_source(repo, sha, staging)
+    plan = resolve_release(src, distro)
     catalog_file, distro_name = None, None
-    if distro is None and _is_legacy_source(src):
+    if plan is not None:
+        distro_name = plan.name
+    elif distro is None and _is_legacy_source(src):
         logger.info("旧版源码不含代内目录声明，沿用旧入口解析")
     else:
         catalog_file, distro_name = _write_catalog(src, staging, distro=distro)
     interpreter = _source_python(src)
-    wheel_files = _build_wheels(src, wheels_dir)
-    pins_file = _export_pins(src, wheels_dir)
-    tarball_entries = _build_webui(src, tarballs_dir, staging)
+    if plan is None:
+        wheel_files = _build_wheels(src, wheels_dir)
+        pins_file = _export_pins(src, wheels_dir)
+        tarball_entries = _build_webui(src, tarballs_dir, staging)
+    else:
+        wheel_files, pins_file, tarball_entries = build_release_payload(src, staging, plan)
     _rmtree(src)  # 产物树不含源码 checkout（纯产物）
     _write_bootstrap(staging, sha)
     _write_manifest(
@@ -244,6 +269,7 @@ def _build_into(repo: Path, sha: str, staging: Path, *, distro: str | None) -> B
         tarball_entries,
         interpreter=interpreter,
         catalog_file=catalog_file,
+        plan=plan,
     )
     return BuildResult(
         out_dir=staging,
@@ -318,23 +344,125 @@ def _build_wheels(src: Path, wheels_dir: Path) -> list[Path]:
     """逐包 ``uv build --wheel``（根 pyproject 是 legacy backend，整仓构建失败）。"""
     wheels_dir.mkdir(parents=True)
     for pkg in PYTHON_PACKAGES:
-        pkg_dir = src / pkg
-        if not pkg_dir.is_dir():
-            raise BuildError(f"源码中缺少 Python 包目录: {pkg_dir}")
-        _run(
-            [
-                "uv",
-                "build",
-                str(pkg_dir),
-                "--wheel",
-                f"--out-dir={wheels_dir}",
-                "--no-create-gitignore",
-            ]
-        )
+        _build_wheel(src / pkg, wheels_dir)
     wheels = sorted(wheels_dir.glob("*.whl"))
     if not wheels:
         raise BuildError(f"未生成任何 Python 安装包（.whl）: {wheels_dir}")
     return wheels
+
+
+def _build_wheel(package_dir: Path, out: Path) -> None:
+    if not package_dir.is_dir():
+        raise BuildError(f"源码中缺少 Python 包目录: {package_dir}")
+    _run(
+        [
+            "uv",
+            "build",
+            str(package_dir),
+            "--wheel",
+            f"--out-dir={out}",
+            "--no-create-gitignore",
+        ]
+    )
+
+
+def build_release_wheel(src: Path, wheels_dir: Path, component: ReleaseComponent) -> Path:
+    """构建并核对所声明的 wheel，供发行构建和 dev 共用。"""
+    with tempfile.TemporaryDirectory(prefix=".wheel-", dir=wheels_dir) as tmp:
+        staging = Path(tmp)
+        _build_wheel(src / component.path, staging)
+        built = list(staging.glob("*.whl"))
+        if len(built) != 1:
+            raise BuildError(f"{component.id}: 应生成一个 wheel，实际生成 {len(built)} 个")
+        try:
+            name, version, _, _ = parse_wheel_filename(built[0].name)
+        except InvalidWheelFilename as exc:
+            raise BuildError(f"{component.id}: wheel 文件名无效: {built[0].name}") from exc
+        if (name, version) != (canonicalize_name(component.member), Version(component.version)):
+            raise BuildError(f"{component.id}: wheel 身份与清单不符: {built[0].name}")
+        target = wheels_dir / built[0].name
+        os.replace(built[0], target)
+        return target
+
+
+def build_release_payload(
+    src: Path, staging: Path, plan: ReleasePlan
+) -> tuple[list[Path], Path, list[tuple[Path, str, str]]]:
+    """依清单构建运行时 wheel、前端包和页面，并导出运行依赖锁。"""
+    wheels_dir = staging / "wheels"
+    wheels_dir.mkdir(parents=True)
+    wheels = [build_release_wheel(src, wheels_dir, component) for component in plan.wheels]
+    pins = _export_release_pins(src, wheels_dir, plan.wheels)
+
+    pnpm = pnpm_command()
+    _run(pnpm + ["install", "--frozen-lockfile"], cwd=src)
+    tarball_dir = staging / "tarballs"
+    tarball_dir.mkdir()
+    tarballs: list[tuple[Path, str, str]] = []
+    for component in plan.components:
+        if component.backend != "pnpm":
+            continue
+        _run(pnpm + ["--filter", component.member, "run", "build"], cwd=src)
+        package_dir = src / component.path
+        if component.delivery == "tarball":
+            before = set(tarball_dir.glob("*.tgz"))
+            _run(
+                pnpm + [f"--dir={package_dir}", "pack", f"--pack-destination={tarball_dir}"],
+                cwd=src,
+            )
+            produced = set(tarball_dir.glob("*.tgz")) - before
+            if len(produced) != 1:
+                raise BuildError(f"{component.id}: 应生成一个 tarball，实际生成 {len(produced)} 个")
+            tarballs.append((produced.pop(), component.member, component.version))
+        elif component.delivery == "web":
+            _copy_release_web(package_dir, staging / WEB_DIRECTORY, component.assets)
+    (staging / RELEASE_FILE).write_text(render_release(plan.record()), encoding="utf-8")
+    return wheels, pins, tarballs
+
+
+def _export_release_pins(src: Path, wheels_dir: Path, wheels: tuple[ReleaseComponent, ...]) -> Path:
+    # uv 的 --extra 作用于这次 export 选中的所有包。分组保证只启用声明的 extra。
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for component in wheels:
+        groups.setdefault(tuple(sorted(component.extras)), []).append(component.member)
+    frozen: set[str] = set()
+    for extras, packages in groups.items():
+        exported = _run(
+            [
+                "uv",
+                "export",
+                "--locked",
+                "--no-dev",
+                "--no-emit-project",
+                "--no-emit-workspace",
+                "--no-header",
+                "--no-annotate",
+                f"--project={src}",
+                *[arg for member in packages for arg in ("--package", member)],
+                *[arg for extra in extras for arg in ("--extra", extra)],
+            ]
+        ).stdout.strip()
+        if exported:
+            # uv 将一个依赖的所有哈希放在缩进的续行里。
+            frozen.update(re.split(r"\n(?=\S)", exported))
+    pins = wheels_dir / "pins.txt"
+    pins.write_text("".join(f"{entry}\n" for entry in sorted(frozen)), encoding="utf-8")
+    return pins
+
+
+def _copy_release_web(source: Path, target: Path, assets: tuple[str, ...]) -> None:
+    for asset in assets:
+        path = source / asset
+        dest = target / asset
+        if path.is_symlink() or not path.resolve().is_relative_to(source.resolve()):
+            raise BuildError(f"Web 资产路径无效: {path}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_dir():
+            shutil.copytree(path, dest, symlinks=True)
+        elif path.is_file():
+            shutil.copy2(path, dest)
+        else:
+            raise BuildError(f"缺少声明的 Web 资产: {path}")
 
 
 def _export_pins(src: Path, wheels_dir: Path) -> Path:
@@ -434,6 +562,7 @@ def _write_manifest(
     *,
     interpreter: str = "3.11",
     catalog_file: Path | None = None,
+    plan: ReleasePlan | None = None,
 ) -> None:
     manifest = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
@@ -471,6 +600,11 @@ def _write_manifest(
             "file": CATALOG_FILE,
             "sha256": _sha256_file(catalog_file),
         }
+    if plan is not None:
+        manifest["schema_version"] = RELEASE_ARTIFACT_SCHEMA
+        manifest["release"] = {"file": RELEASE_FILE, "sha256": _sha256_file(staging / RELEASE_FILE)}
+        manifest["web"]["observer_web"]["sha256"] = asset_digests(staging)
+        verify_release(staging, manifest)
     (staging / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -501,6 +635,13 @@ def verify_artifacts(out_dir: Path) -> None:
     if not manifest_path.is_file():
         raise BuildError(f"缺少 manifest.json: {manifest_path}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise BuildError(f"构建文件清单必须是对象: {manifest_path}")
+    if release_sha256(out_dir, manifest):
+        record, wheels, pins = verify_release(out_dir, manifest)
+        _verify_python_env(manifest, wheels, pins, record["host"], record)
+        logger.info("构建结果检查通过: %s", out_dir)
+        return
     for entry in manifest["python"]["wheels"] + manifest["web"]["tarballs"]:
         p = out_dir / entry["file"]
         if not p.is_file():
@@ -518,22 +659,32 @@ def verify_artifacts(out_dir: Path) -> None:
 
     entry_point = _verify_catalog(out_dir, manifest)
 
+    wheels = sorted((out_dir / "wheels").glob("*.whl"))
+    _verify_python_env(manifest, wheels, pins, entry_point)
+    logger.info("构建结果检查通过: %s", out_dir)
+
+
+def _verify_python_env(
+    manifest: dict, wheels: list[Path], pins: Path, entry_point: str, record: dict | None = None
+) -> None:
     with tempfile.TemporaryDirectory(prefix="bootloader-verify-") as td:
         venv = Path(td) / "venv"
-        win = os.name == "nt"
-        py = venv / ("Scripts/python.exe" if win else "bin/python")
+        py = _venv_python(venv)
         _run(["uv", "venv", "--python", runtime_python(manifest), str(venv)])
         install = ["uv", "pip", "install", f"--python={py}"]
-        install += [str(w) for w in sorted((out_dir / "wheels").glob("*.whl"))]
+        if record is not None:
+            install.append("--no-deps")
+        install += [str(w) for w in wheels]
         install += ["-r", str(pins)]
         _run(install)
-        _run([str(py), "-c", VERIFY_IMPORTS])
-        server = venv / (f"Scripts/{entry_point}.exe" if win else f"bin/{entry_point}")
+        if record is not None:
+            _run(["uv", "pip", "check", f"--python={py}"])
+        _run(probe_command(py, record) if record is not None else [str(py), "-c", VERIFY_IMPORTS])
+        server = _venv_entry(venv, entry_point)
         if not server.exists():
             raise BuildError(f"缺少后端启动程序: {server}")
         # 入口存在性校验即可：真实入口 main() 不解析参数（--help 会直接启动
         # 服务器占端口），拉起冒烟属 boot 域验证，不在构建验证面
-    logger.info("构建结果检查通过: %s", out_dir)
 
 
 def _verify_catalog(out_dir: Path, manifest: dict) -> str:

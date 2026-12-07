@@ -64,6 +64,8 @@ from ghrah_toolchain.build import (
     _render_catalog,
     _rmtree,
     _source_python,
+    build_release_payload,
+    build_release_wheel,
 )
 from ghrah_toolchain.catalog import build_catalog
 from ghrah_toolchain.errors import BuildError, ToolchainError
@@ -81,6 +83,14 @@ from ghrah_toolchain.materialize import (
     _install_python_env,
     _uv_env,
     _venv_python,
+    generation_release,
+)
+from ghrah_toolchain.release import (
+    RELEASE_FILE,
+    ReleasePlan,
+    probe_command,
+    render_release,
+    resolve_release,
 )
 from ghrah_toolchain.toml_io import atomic_write
 
@@ -198,8 +208,16 @@ def _unit_digest(repo: Path, rel_dir: str) -> str:
     return _files_digest(repo, _ls_files(repo, rel_dir))
 
 
-def _compute_fingerprints(repo: Path) -> dict[str, str]:
+def _compute_fingerprints(repo: Path, plan: ReleasePlan | None = None) -> dict[str, str]:
     fp: dict[str, str] = {}
+    if plan is not None:
+        for component in plan.wheels:
+            fp[component.member] = _unit_digest(repo, component.path)
+        web_dirs = {component.path for component in plan.components if component.backend == "pnpm"}
+        fp[WEBUI_UNIT] = _files_digest(repo, _ls_files(repo, WEBUI_UNIT, *sorted(web_dirs)))
+        deps = _files_digest(repo, [*DEPS_FILES, "package.json", ".npmrc"])
+        fp["deps"] = hashlib.sha256(f"{deps}\n{plan.name}\n{plan.digest}".encode()).hexdigest()
+        return fp
     for unit in PYTHON_PACKAGES:
         fp[unit] = _unit_digest(repo, unit)
     fp[WEBUI_UNIT] = _unit_digest(repo, WEBUI_UNIT)
@@ -365,15 +383,20 @@ def _dev_generation_current(gen: Path, catalog: str | None) -> bool:
         return False
 
 
-def _build_full(src: Path, artifacts: Path, catalog: str | None) -> None:
+def _build_full(
+    src: Path, artifacts: Path, catalog: str | None, plan: ReleasePlan | None = None
+) -> None:
     """全量：各 Python 包 wheels + pins + webui（tarballs + observer-web dist）→ 原子落位。"""
     tmp = artifacts.parent / f"{ARTIFACTS}.tmp-{os.getpid()}"
     _rmtree(tmp) if tmp.exists() else None
     try:
-        _build_wheels(src, tmp / "wheels")
-        _export_pins(src, tmp / "wheels")
-        _build_webui(src, tmp / "tarballs", tmp)
-        _refresh_dev_catalog(tmp, catalog)
+        if plan is None:
+            _build_wheels(src, tmp / "wheels")
+            _export_pins(src, tmp / "wheels")
+            _build_webui(src, tmp / "tarballs", tmp)
+            _refresh_dev_catalog(tmp, catalog)
+        else:
+            build_release_payload(src, tmp, plan)
         if artifacts.exists():
             _rmtree(artifacts)
         artifacts.parent.mkdir(parents=True, exist_ok=True)
@@ -393,10 +416,20 @@ def _wheel_for(artifacts: Path, pkg: str) -> Path:
     return matches[0]
 
 
-def _build_incremental(src: Path, artifacts: Path, packages: list[str]) -> None:
+def _build_incremental(
+    src: Path, artifacts: Path, packages: list[str], plan: ReleasePlan | None = None
+) -> None:
     """增量：只重编 ``packages`` 的 wheel 覆盖进既有 artifacts/wheels。"""
     wheels_dir = artifacts / "wheels"
-    _build_wheels_subset(src, wheels_dir, packages)
+    if plan is None:
+        _build_wheels_subset(src, wheels_dir, packages)
+    else:
+        for component in plan.wheels:
+            if component.member in packages:
+                previous = _wheel_for(artifacts, component.member)
+                current = build_release_wheel(src, wheels_dir, component)
+                if current != previous:
+                    previous.unlink()
 
 
 # ── dev 代物化 / 升级 ────────────────────────────────────────
@@ -406,12 +439,42 @@ def _gen_ready(gen: Path) -> bool:
     return _venv_python(gen / "env" / ".venv").is_file()
 
 
-def _materialize_dev(distro_root: Path, artifacts: Path, gen: Path, *, python: str) -> None:
+def _dev_release_current(gen: Path, artifacts: Path, plan: ReleasePlan) -> bool:
+    expected = plan.record()
+    try:
+        return generation_release(gen) == expected and (artifacts / RELEASE_FILE).read_text(
+            encoding="utf-8"
+        ) == render_release(expected)
+    except OSError, ToolchainError:
+        return False
+
+
+def _materialize_dev(
+    distro_root: Path, artifacts: Path, gen: Path, *, python: str, plan: ReleasePlan | None = None
+) -> None:
     """全量物化 .dev/gen/env/.venv（staging + 原子落位；不含 webui node 环境）。"""
     staging = gen.parent / f"{GEN}.tmp-{os.getpid()}"
     _rmtree(staging) if staging.exists() else None
     try:
-        _install_python_env(distro_root, artifacts, staging / "env" / ".venv", python=python)
+        venv = staging / "env" / ".venv"
+        if plan is None:
+            _install_python_env(distro_root, artifacts, venv, python=python)
+        else:
+            wheels = [_wheel_for(artifacts, component.member) for component in plan.wheels]
+            _install_python_env(
+                distro_root,
+                artifacts,
+                venv,
+                python=python,
+                inputs=(wheels, artifacts / "wheels" / "pins.txt"),
+            )
+            release = render_release(plan.record())
+            digest = hashlib.sha256(release.encode("utf-8")).hexdigest()
+            atomic_write(staging / RELEASE_FILE, release)
+            atomic_write(
+                staging / GENERATION_TOML,
+                f'[generation]\nschema_version = 1\nmode = "dev"\nrelease_sha256 = "{digest}"\n',
+            )
         catalog = artifacts / CATALOG_FILE
         if catalog.is_file():
             shutil.copyfile(catalog, staging / CATALOG_FILE)
@@ -426,7 +489,13 @@ def _materialize_dev(distro_root: Path, artifacts: Path, gen: Path, *, python: s
 
 
 def _upgrade_dev(
-    distro_root: Path, artifacts: Path, gen: Path, packages: list[str], catalog: str | None
+    distro_root: Path,
+    artifacts: Path,
+    gen: Path,
+    packages: list[str],
+    catalog: str | None,
+    *,
+    configured: bool = False,
 ) -> None:
     """安装发生变化的 wheel，随后刷新产物和开发代中的 catalog。"""
     if packages:
@@ -435,15 +504,17 @@ def _upgrade_dev(
         cmd = ["uv", "pip", "install", "--force-reinstall", "--no-deps", f"--python={py}"]
         cmd += [str(w) for w in wheels]
         _run(cmd, env=_uv_env(distro_root))
-    _refresh_dev_catalog(artifacts, catalog)
-    _refresh_dev_catalog(gen, catalog)
-    _refresh_dev_generation(gen, catalog)
+    if not configured:
+        _refresh_dev_catalog(artifacts, catalog)
+        _refresh_dev_catalog(gen, catalog)
+        _refresh_dev_generation(gen, catalog)
 
 
 def _smoke(gen: Path) -> None:
     """轻量冒烟：dev venv 内 import 六包 + 入口存在（不出全量 verify_artifacts）。"""
     py = _venv_python(gen / "env" / ".venv")
-    _run([str(py), "-c", VERIFY_IMPORTS])
+    release = generation_release(gen)
+    _run(probe_command(py, release) if release is not None else [str(py), "-c", VERIFY_IMPORTS])
     os_server_command(gen)  # 入口存在性校验（缺失即抛；入口名读代内 catalog）
 
 
@@ -724,20 +795,22 @@ async def _serve_dev(ctx: DevContext, *, open_browser: bool) -> int:
 
 
 def dev_status(ctx: DevContext) -> int:
-    fp = _compute_fingerprints(ctx.repo)
+    plan = resolve_release(ctx.repo)
+    fp = _compute_fingerprints(ctx.repo, plan)
+    packages = PYTHON_PACKAGES if plan is None else tuple(c.member for c in plan.wheels)
     state = _load_state(ctx.dev_root)
     changed: list[str] = []
     if state is None:
-        changed = ["deps", *PYTHON_PACKAGES, WEBUI_UNIT]
+        changed = ["deps", *packages, WEBUI_UNIT]
     else:
-        for key in ("deps", *PYTHON_PACKAGES, WEBUI_UNIT):
+        for key in ("deps", *packages, WEBUI_UNIT):
             if state.get("units", {}).get(key) != fp[key]:
                 changed.append(key)
     if not changed:
         print("[dev] 本地代码与上次开发构建一致，无需重新构建")
     else:
         deps = "deps" in changed
-        py = [p for p in PYTHON_PACKAGES if p in changed]
+        py = [p for p in packages if p in changed]
         webui = WEBUI_UNIT in changed
         plan = (
             "需要构建全部内容（首次构建，或依赖配置、前端代码有改动）"
@@ -763,19 +836,19 @@ def dev_run(
     ctx: DevContext, *, no_restart: bool, force_full: bool, open_browser: bool = True
 ) -> int:
     logger.info("dev run: distro=%s repo=%s head=%s", ctx.distro, ctx.repo, _git_head(ctx.repo))
-    fp = _compute_fingerprints(ctx.repo)
+    plan = resolve_release(ctx.repo)
+    fp = _compute_fingerprints(ctx.repo, plan)
     state = _load_state(ctx.dev_root)
     gen = ctx.gen
     artifacts = ctx.artifacts
-    catalog = _dev_catalog(ctx.repo)
+    catalog = _dev_catalog(ctx.repo) if plan is None else None
     catalog_changed = not all(
         _catalog_current(path, catalog) for path in (artifacts, gen)
     ) or not _dev_generation_current(gen, catalog)
 
     deps_changed = state is not None and state.get("units", {}).get("deps") != fp["deps"]
-    py_changed = [
-        u for u in PYTHON_PACKAGES if state is None or state.get("units", {}).get(u) != fp[u]
-    ]
+    packages = PYTHON_PACKAGES if plan is None else tuple(c.member for c in plan.wheels)
+    py_changed = [u for u in packages if state is None or state.get("units", {}).get(u) != fp[u]]
     webui_changed = state is not None and state.get("units", {}).get(WEBUI_UNIT) != fp[WEBUI_UNIT]
     pins_ok = (artifacts / "wheels" / "pins.txt").is_file()
     do_full = (
@@ -785,8 +858,9 @@ def dev_run(
         or webui_changed
         or not pins_ok
         or not _gen_ready(gen)
+        or (plan is not None and not _dev_release_current(gen, artifacts, plan))
     )
-    needs_build = do_full or bool(py_changed) or catalog_changed
+    needs_build = do_full or bool(py_changed) or (plan is None and catalog_changed)
 
     if needs_build:
         src = ctx.dev_root / WORK / f"src-{os.getpid()}"
@@ -795,17 +869,19 @@ def dev_run(
             if do_full or py_changed:
                 print(f"[dev] 复制当前本地代码用于构建 → {src}", flush=True)
                 _snapshot_worktree(ctx.repo, src)
-                catalog = _dev_catalog(src)
+                if resolve_release(src) != plan:
+                    raise BuildError("复制开发源码时发行清单发生变化，请重新运行 ghrah dev run")
+                catalog = _dev_catalog(src) if plan is None else None
 
             if do_full:
                 print(
                     "[dev] 构建全部 Python 安装包、依赖版本清单和前端页面（可能需要数分钟）…",
                     flush=True,
                 )
-                _build_full(src, artifacts, catalog)
+                _build_full(src, artifacts, catalog, plan)
             elif py_changed:
                 print(f"[dev] 只构建有改动的 Python 包（{', '.join(py_changed)}）…", flush=True)
-                _build_incremental(src, artifacts, py_changed)
+                _build_incremental(src, artifacts, py_changed, plan)
 
             # Windows 文件锁：先停旧 dev（释放 dev venv），再 install
             _stop_dev_session(ctx)
@@ -819,10 +895,17 @@ def dev_run(
                     ".python-version）…",
                     flush=True,
                 )
-                _materialize_dev(ctx.distro_root, artifacts, gen, python=python)
+                _materialize_dev(ctx.distro_root, artifacts, gen, python=python, plan=plan)
             else:
                 print("[dev] 更新开发环境与代内目录 …", flush=True)
-                _upgrade_dev(ctx.distro_root, artifacts, gen, py_changed, catalog)
+                _upgrade_dev(
+                    ctx.distro_root,
+                    artifacts,
+                    gen,
+                    py_changed,
+                    catalog,
+                    configured=plan is not None,
+                )
 
             if do_full or py_changed:
                 print("[dev] 检查 Python 包能否导入，以及后端启动程序是否存在…", flush=True)

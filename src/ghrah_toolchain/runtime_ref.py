@@ -59,13 +59,16 @@ from ghrah_toolchain.materialize import (
     _venv_entry,
     _venv_python,
     base_catalog_sha256,
+    base_release_sha256,
     generation_complete,
     generation_dir,
     generation_fingerprint,
+    generation_release,
     host_entry_name,
     materialize_generation,
     read_generation,
 )
+from ghrah_toolchain.release import probe_command
 from ghrah_toolchain.repository import RemoteRepository, RepositorySource, require_git
 
 logger = logging.getLogger(__name__)
@@ -541,6 +544,7 @@ class RuntimeRefManager:
             base_commit=commit,
             pins_sha256=pins_sha256,
             catalog_sha256=base_catalog_sha256(tree),
+            release_sha256=base_release_sha256(tree),
         )
 
     def _cleanup_generation(self, created: bool, gen_dir: Path) -> None:
@@ -769,7 +773,11 @@ class RuntimeRefManager:
         py = _venv_python(venv)
         if not py.is_file():
             raise GateError(f"运行环境中缺少 Python 解释器: {py}（安装不完整，请重新安装）")
-        cp = self._run([str(py), "-c", VERIFY_IMPORTS], check=False)
+        release = generation_release(gen_dir)
+        command = (
+            probe_command(py, release) if release is not None else [str(py), "-c", VERIFY_IMPORTS]
+        )
+        cp = self._run(command, check=False)
         if cp.returncode != 0:
             raise GateError(
                 "运行环境中的 Python 包无法导入: "
@@ -821,14 +829,18 @@ class RuntimeRefManager:
             raise RuntimeRefError(f"安装版本目录缺失或不可读: {gen_dir}（请先完成安装）")
         base_tree = self._root / distro / "versions" / info.base_version
         catalog_sha256 = base_catalog_sha256(base_tree)
+        release_digest = base_release_sha256(base_tree)
         if info.catalog_sha256 is not None and info.catalog_sha256 != catalog_sha256:
             raise RuntimeRefError(f"基座 catalog 摘要与已安装代的记录不符: {base_tree}")
+        if (info.release_sha256 or "") != release_digest:
+            raise RuntimeRefError(f"基座发行记录摘要与已安装代的记录不符: {base_tree}")
         spec = GenerationSpec(
             base_version=info.base_version,
             base_commit=info.base_commit,
             pins_sha256=info.pins_sha256,
             plugins=info.plugins,
             catalog_sha256=catalog_sha256,
+            release_sha256=release_digest,
         )
         consistent = (
             not force

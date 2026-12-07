@@ -38,7 +38,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ghrah_toolchain.errors import MaterializeError
+from ghrah_toolchain.errors import MaterializeError, ToolchainError
+from ghrah_toolchain.release import RELEASE_FILE, read_release, release_sha256, verify_release
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +114,7 @@ class GenerationSpec:
     pins_sha256: str
     plugins: tuple[PluginRef, ...] = field(default=())
     catalog_sha256: str = ""
+    release_sha256: str = ""
 
     def gen_id(self) -> str:
         return generation_id(self.base_version, self.plugins)
@@ -161,6 +163,8 @@ def render_generation_toml(spec: GenerationSpec, *, built_at: str | None) -> str
     ]
     if spec.catalog_sha256:
         lines.append(f'catalog_sha256 = "{_escape(spec.catalog_sha256)}"')
+    if spec.release_sha256:
+        lines.append(f'release_sha256 = "{_escape(spec.release_sha256)}"')
     if built_at is not None:
         lines.append(f'built_at = "{_escape(built_at)}"')
     for plugin in sorted(spec.plugins, key=lambda p: p.name):
@@ -193,6 +197,7 @@ class GenerationInfo:
     plugins: tuple[PluginRef, ...]
     fingerprint: str | None
     catalog_sha256: str | None = None
+    release_sha256: str | None = None
 
 
 def read_generation(gen_dir: Path) -> GenerationInfo | None:
@@ -209,7 +214,14 @@ def read_generation(gen_dir: Path) -> GenerationInfo | None:
     if not isinstance(section, dict):
         return None
     catalog_sha256 = section.get("catalog_sha256")
-    if "catalog_sha256" in section and not _is_sha256(catalog_sha256):
+    release_digest = section.get("release_sha256")
+    if any(
+        key in section and not _is_sha256(section[key])
+        for key in (
+            "catalog_sha256",
+            "release_sha256",
+        )
+    ):
         return None
     plugins = tuple(
         PluginRef(
@@ -234,6 +246,7 @@ def read_generation(gen_dir: Path) -> GenerationInfo | None:
         plugins=plugins,
         fingerprint=fingerprint,
         catalog_sha256=catalog_sha256,
+        release_sha256=release_digest,
     )
 
 
@@ -245,6 +258,10 @@ def generation_complete(gen_dir: Path) -> bool:
         return False
     info = read_generation(gen_dir)
     catalog = gen_dir / CATALOG_FILE
+    try:
+        generation_release(gen_dir, info)
+    except ToolchainError:
+        return False
     if info is None or info.catalog_sha256 is None:
         return not (catalog.exists() or catalog.is_symlink()) and (
             info is not None or not (gen_dir / GENERATION_TOML).exists()
@@ -263,6 +280,9 @@ def host_entry_name(generation_root: Path) -> str:
     否则「有声明时不得回退旧入口」的口径会被悄悄放宽。
     """
     generation_root = Path(generation_root)
+    release = generation_release(generation_root)
+    if release is not None:
+        return release["host"]
     catalog_path = generation_root / CATALOG_FILE
     if not (catalog_path.exists() or catalog_path.is_symlink()):
         return LEGACY_ENTRY_POINT
@@ -279,6 +299,17 @@ def host_entry_name(generation_root: Path) -> str:
     ):
         raise MaterializeError(f"代内目录缺少有效的 host.command: {catalog_path}")
     return command[0]
+
+
+def generation_release(generation_root: Path, info: GenerationInfo | None = None) -> dict | None:
+    """从组合代读取启动和导入验收声明。"""
+    info = info or read_generation(generation_root)
+    if info is not None and info.release_sha256 is not None:
+        return read_release(generation_root, info.release_sha256)
+    path = generation_root / RELEASE_FILE
+    if path.exists() or path.is_symlink():
+        raise MaterializeError(f"组合代缺少发行记录摘要: {path}")
+    return None
 
 
 def _venv_python(venv: Path) -> Path:
@@ -324,6 +355,8 @@ def materialize_generation(
     manifest = _read_base_manifest(base_tree)
     if base_catalog_sha256(base_tree, manifest=manifest) != spec.catalog_sha256:
         raise MaterializeError(f"基座 catalog 摘要与代声明不符: {base_tree}")
+    if release_sha256(base_tree, manifest) != spec.release_sha256:
+        raise MaterializeError(f"基座发行记录摘要与代声明不符: {base_tree}")
     result = MaterializeResult(gen_dir, spec.gen_id(), fingerprint, spec.catalog_sha256)
     if not rebuild:
         existing = read_generation(gen_dir)
@@ -371,8 +404,16 @@ def _materialize_into(
         shutil.copyfile(base_tree / CATALOG_FILE, catalog)
         if _catalog_file_sha256(catalog) != spec.catalog_sha256:
             raise MaterializeError(f"复制后的 catalog 摘要与代声明不符: {catalog}")
-    _install_python_env(distro_root, base_tree, staging / "env" / ".venv")
-    _install_webui_env(distro_root, base_tree, manifest, staging / "env" / "node")
+    release = None
+    python_inputs = None
+    if spec.release_sha256:
+        release, wheels, pins = verify_release(base_tree, manifest)
+        python_inputs = (wheels, pins)
+        staging.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(base_tree / RELEASE_FILE, staging / RELEASE_FILE)
+        read_release(staging, spec.release_sha256)
+    _install_python_env(distro_root, base_tree, staging / "env" / ".venv", inputs=python_inputs)
+    _install_webui_env(distro_root, base_tree, manifest, staging / "env" / "node", release=release)
     built_at = datetime.now(UTC).isoformat(timespec="seconds")
     (staging / GENERATION_TOML).write_text(
         render_generation_toml(spec, built_at=built_at), encoding="utf-8"
@@ -395,6 +436,14 @@ def _read_base_manifest(base_tree: Path) -> dict:
 
 def _is_sha256(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def base_release_sha256(base_tree: Path) -> str:
+    """获取基座产物声明的发行记录摘要。"""
+    path = base_tree / "manifest.json"
+    if not path.exists() and not (base_tree / RELEASE_FILE).exists():
+        return ""
+    return release_sha256(base_tree, _read_base_manifest(base_tree))
 
 
 def _catalog_file_sha256(path: Path) -> str:
@@ -442,7 +491,12 @@ def runtime_python(manifest: dict) -> str:
 
 
 def _install_python_env(
-    distro_root: Path, base_tree: Path, venv: Path, *, python: str | None = None
+    distro_root: Path,
+    base_tree: Path,
+    venv: Path,
+    *,
+    python: str | None = None,
+    inputs: tuple[list[Path], Path] | None = None,
 ) -> None:
     """``uv venv`` + ``uv pip install`` 基座 wheels + pins 平铺（安装期零解析）。
 
@@ -454,10 +508,12 @@ def _install_python_env(
     传入被构建源码 ``.python-version`` 的数字版本）；未指定时读基座 manifest 里
     记录的 ``python.interpreter``，只有旧式产物才回退 ``RUNTIME_PYTHON``。
     """
-    wheels = sorted((base_tree / "wheels").glob("*.whl"))
+    wheels, pins = inputs or (
+        sorted((base_tree / "wheels").glob("*.whl")),
+        base_tree / "wheels" / "pins.txt",
+    )
     if not wheels:
         raise MaterializeError(f"构建结果中缺少 Python 安装包（wheels）: {base_tree}")
-    pins = base_tree / "wheels" / "pins.txt"
     if not pins.is_file():
         raise MaterializeError(f"构建结果中缺少依赖版本清单 pins.txt: {base_tree}")
     request = python or runtime_python(_read_base_manifest(base_tree))
@@ -467,12 +523,23 @@ def _install_python_env(
     )
     py = _venv_python(venv)
     cmd = ["uv", "pip", "install", f"--python={py}"]
+    if inputs is not None:
+        cmd.append("--no-deps")
     cmd += [str(w) for w in wheels]
     cmd += ["-r", str(pins)]
     _run(cmd, env=_uv_env(distro_root))
+    if inputs is not None:
+        _run(["uv", "pip", "check", f"--python={py}"], env=_uv_env(distro_root))
 
 
-def _install_webui_env(distro_root: Path, base_tree: Path, manifest: dict, node_dir: Path) -> None:
+def _install_webui_env(
+    distro_root: Path,
+    base_tree: Path,
+    manifest: dict,
+    node_dir: Path,
+    *,
+    release: dict | None = None,
+) -> None:
     """webui shim：``file:`` 消费基座 tarballs + observer-web → pnpm install。
 
     observer-web 的依赖声明是 ``workspace:*`` 协议——脱离 monorepo workspace
@@ -499,7 +566,9 @@ def _install_webui_env(distro_root: Path, base_tree: Path, manifest: dict, node_
         "name": "ghrah-generation-webui",
         "version": "0.0.0",
         "private": True,
-        "dependencies": {"@ghrah/observer-web": f"file:{rel_observer}"},
+        "dependencies": {
+            (release["web"] if release else "@ghrah/observer-web"): f"file:{rel_observer}"
+        },
         "pnpm": {"overrides": dict(sorted(overrides.items()))},
     }
     (node_dir / "package.json").write_text(

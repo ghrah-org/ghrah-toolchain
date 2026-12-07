@@ -252,7 +252,7 @@ ghrah dev reset             # 清空 .dev（含产物），下次必然全量
 
 浏览器默认自动打开，与 `start` 一致。可用 `--no-browser` 关闭。Subject 与前端子进程的 stdout/stderr（含 uvicorn 的就绪行与请求日志）和监督侧的 INFO 记录追加写入 `.dev/dev.log`。日志文件打不开时，子进程输出回到当前终端。日志跨会话追加，无自动轮转。`dev reset` 会连同构建产物一起删除日志。
 
-增量维度是「包」：每个 Python 包（当前 `ghrah-kernel`／`ghrah-core`／`ghrah-protocol`／`ghrah-plugin`／`ghrah-taskstore`／`ghrah-subject` 六包）的 wheel 各算一个指纹单元，依赖闭包（`.python-version`／`pyproject.toml`／`uv.lock`／`pnpm-lock.yaml`／`pnpm-workspace.yaml`）与 webui 各算一个。只改某个 Python 包时仅重编该 wheel 并强制重装进 dev venv；依赖或 webui 变动走全量重建（解释器版本变化也算依赖变动）。首次必然全量（含 pnpm 打包，约几分钟）。
+声明 `release = 1` 的源码按默认发行版确定参与开发构建的组件。各 Python wheel 单独计算指纹，只改某个 Python 包时重编并重装对应 wheel。发行成员、构建声明、依赖锁、解释器版本或 Web 源码变化时，重建交付物和隔离的开发环境。首次运行会完整构建 Python 和 Web 产物。
 
 dev 与发布态共用端口：起服前若存在 boot 会话会先停止它，同一时间只运行一个形态。dev 专用 venv 位于 `.dev/gen/env/.venv`，指纹基线在 `.dev/state.json`，会话 pid 在 `.dev/dev.pid`（与旧 `ghrah-bootloader` 的 dev 同路径、同格式，可直接互相接管）。
 
@@ -266,6 +266,12 @@ dev 与发布态共用端口：起服前若存在 boot 会话会先停止它，�
 ghrah build --repo /path/to/ghrah-monorepo --ref commit:COMMIT --out /path/to/output
 ghrah self doctor
 ```
+
+`ghrah.toml` 中的 `workspace.default_distro` 选择默认发行版。`ghrah build --distro NAME` 可以显式选择同一份或另一份发行配置。对于声明 `release = 1` 的源码，构建、`distro install`、`distro update` 和 `dev` 共用组件解析规则。
+
+每个选中的组件在 `component.toml` 的 `[build]` 中声明 `delivery = "wheel"`、`"tarball"` 或 `"web"`。Wheel 声明 `imports` 模块名，可用 `extras` 启用原生包的可选运行依赖。Web 页面组件声明 `assets` 相对路径。仅用于构建的组件通过 `depends_on` 引入。发行版的 `roots` 选择宿主的 Python 控制台入口。
+
+产物的 `manifest.json` 记录制品及其摘要，`release.json` 记录所选成员、导入探针和宿主入口。物化和启动使用这些记录，历史产物继续走已有的兼容路径。
 
 原 `runtime update/status` 仍保留兼容；新用法优先采用 distro 分组。dev 热重载、源码脚手架与通用 package 工作流属于后续迭代。
 

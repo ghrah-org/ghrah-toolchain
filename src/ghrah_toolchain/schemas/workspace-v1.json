@@ -444,6 +444,9 @@
                 "access"
               ],
               "additionalProperties": false
+            },
+            "release": {
+              "const": 1
             }
           },
           "required": [

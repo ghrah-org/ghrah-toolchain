@@ -773,3 +773,184 @@ def test_run_reports_stdout_diagnostics_alongside_stderr(tmp_path: Path) -> None
     assert "命令失败(2)" in str(error.value)
     assert "$ vue-tsc --noEmit" in str(error.value)
     assert "TS2307: missing module" in str(error.value)
+
+
+@pytest.fixture
+def declared_release(
+    fake_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, list[list[str]]]:
+    """用真实源码归档和产物清单验证构建，隔离原生构建工具。"""
+    repo = fake_repo
+    obs = repo / "ghrah-observer-webui" / "packages" / _WEB_PRIVATE
+    lib = obs.with_name(_WEB_BUILT)
+    (repo / "ghrah.toml").write_text(
+        """
+schema = 1
+[workspace]
+name = "fake"
+version = "0.1.0"
+default_distro = "generic"
+[components.pkg-a]
+path = "pkg-a"
+[components.web]
+path = "ghrah-observer-webui/packages/observer-web"
+[components.lib]
+path = "ghrah-observer-webui/packages/webui-lib"
+[distro.generic]
+release = 1
+components = ["pkg-a", "web"]
+roots = ["subject/host"]
+[distro.generic.instances.subject]
+component = "pkg-a"
+host = "process"
+""".lstrip(),
+        encoding="utf-8",
+    )
+    (repo / _PY_PKG / "component.toml").write_text(
+        """
+schema = 1
+id = "pkg-a"
+version = "0.1.0"
+[build]
+backend = "uv"
+member = "pkg-a"
+outputs = ["dist/*.whl"]
+delivery = "wheel"
+imports = ["ghrah_fake"]
+[entries.host]
+kind = "process"
+argv = ["fake-server"]
+""".lstrip(),
+        encoding="utf-8",
+    )
+    (lib / "component.toml").write_text(
+        """
+schema = 1
+id = "lib"
+version = "0.1.0"
+[build]
+backend = "pnpm"
+member = "@ghrah/webui-lib"
+outputs = ["dist/**"]
+delivery = "tarball"
+""".lstrip(),
+        encoding="utf-8",
+    )
+    (obs / "component.toml").write_text(
+        """
+schema = 1
+id = "web"
+version = "0.1.0"
+[build]
+backend = "pnpm"
+member = "@ghrah/observer-web"
+outputs = ["dist/**"]
+depends_on = ["lib"]
+delivery = "web"
+assets = ["dist", "package.json"]
+""".lstrip(),
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "declare release")
+    calls: list[list[str]] = []
+    run = bld._run
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[0] == "git":
+            return run(cmd, **kwargs)
+        for arg in cmd:
+            if arg.startswith("--out-dir="):
+                (Path(arg.split("=", 1)[1]) / "pkg_a-0.1.0-py3-none-any.whl").write_bytes(b"wheel")
+            elif arg.startswith("--output-file="):
+                Path(arg.split("=", 1)[1]).touch()
+            elif arg.startswith("--pack-destination="):
+                (Path(arg.split("=", 1)[1]) / "ghrah-webui-lib-0.1.0.tgz").write_bytes(b"tarball")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(bld, "_run", fake_run)
+    return repo, calls
+
+
+def test_release_build_selects_same_generic_and_uses_declared_assets(declared_release, tmp_path):
+    from ghrah_toolchain.release import RELEASE_FILE, ReleaseError, verify_release
+
+    repo, calls = declared_release
+    sha = normalize_commit(repo, "HEAD")
+    implicit = build_artifacts(repo, sha, out_dir=tmp_path / "implicit")
+    explicit = build_artifacts(repo, sha, out_dir=tmp_path / "explicit", distro="generic")
+    assert implicit.distro == explicit.distro == "generic"
+    assert implicit.catalog is explicit.catalog is None
+    assert (implicit.out_dir / RELEASE_FILE).read_bytes() == (
+        explicit.out_dir / RELEASE_FILE
+    ).read_bytes()
+    assert implicit.wheels == explicit.wheels == ["pkg_a-0.1.0-py3-none-any.whl"]
+    assert implicit.tarballs == explicit.tarballs == []
+    filters = [command[command.index("--filter") + 1] for command in calls if "--filter" in command]
+    assert filters == ["@ghrah/webui-lib", "@ghrah/observer-web"] * 2
+    assert not (implicit.out_dir / "observer-web" / "public").exists()
+    manifest = json.loads((implicit.out_dir / "manifest.json").read_text(encoding="utf-8"))
+    record, wheel_inputs, _ = verify_release(implicit.out_dir, manifest)
+    assert record["host"] == "fake-server"
+    assert record["imports"] == ["ghrah_fake"]
+    assert [item.name for item in wheel_inputs] == implicit.wheels
+    stray = wheel_inputs[0].with_name("stray-1-py3-none-any.whl")
+    stray.touch()
+    with pytest.raises(ReleaseError, match="文件与发行记录不符"):
+        verify_release(implicit.out_dir, manifest)
+    stray.unlink()
+    (implicit.out_dir / "observer-web/dist/index.html").write_text("modified", encoding="utf-8")
+    with pytest.raises(ReleaseError, match="Web 资产摘要"):
+        verify_release(implicit.out_dir, manifest)
+
+
+def test_release_rejects_unselected_native_runtime_dependency(declared_release):
+    from ghrah_toolchain.release import resolve_release
+
+    repo, _ = declared_release
+    package = repo / "ghrah-observer-webui/packages/observer-web/package.json"
+    metadata = json.loads(package.read_text(encoding="utf-8"))
+    metadata["dependencies"] = {"@ghrah/webui-lib": "workspace:*"}
+    _write_pkg_json(package, metadata)
+    with pytest.raises(ManifestError, match="运行依赖 @ghrah/webui-lib 未交付"):
+        resolve_release(repo)
+
+
+def test_release_exports_only_declared_python_extras(declared_release, tmp_path):
+    from dataclasses import replace
+
+    from ghrah_toolchain.release import resolve_release
+
+    repo, calls = declared_release
+    plan = resolve_release(repo)
+    assert plan is not None
+    first = replace(plan.wheels[0], extras=("mcp",))
+    second = replace(plan.wheels[0], member="pkg-b")
+    bld._export_release_pins(repo, tmp_path, (first, second))
+    export_args = [command for command in calls if command[:2] == ["uv", "export"]]
+    assert [command[command.index("--package") + 1 :] for command in export_args] == [
+        ["pkg-a", "--extra", "mcp"],
+        ["pkg-b"],
+    ]
+
+
+def test_release_dev_fingerprint_tracks_delivery_selection(declared_release):
+    from ghrah_toolchain.dev import _compute_fingerprints
+    from ghrah_toolchain.release import resolve_release
+
+    repo, _ = declared_release
+    initial = resolve_release(repo)
+    assert initial is not None
+    workspace = repo / "ghrah.toml"
+    workspace.write_text(
+        workspace.read_text(encoding="utf-8").replace(
+            'components = ["pkg-a", "web"]', 'components = ["pkg-a", "web", "lib"]'
+        ),
+        encoding="utf-8",
+    )
+    later = resolve_release(repo)
+    assert later is not None
+    assert (
+        _compute_fingerprints(repo, initial)["deps"] != _compute_fingerprints(repo, later)["deps"]
+    )
