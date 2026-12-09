@@ -15,13 +15,10 @@ from pathlib import Path
 import pytest
 
 from ghrah_toolchain.boot import (
-    _clear_boot_pid,
     _cmdline_is_ghrah_family,
-    _write_boot_pid,
     boot_pid_path,
     stop_boot_session,
 )
-from ghrah_toolchain.errors import ToolchainError
 
 _SRC = Path(__file__).resolve().parent.parent / "src"
 
@@ -38,41 +35,6 @@ def _distro_root(home: Path) -> Path:
     d = home / "generic"
     d.mkdir(parents=True, exist_ok=True)
     return d
-
-
-def test_pidfile_write_and_clear(home: Path) -> None:
-    root = _distro_root(home)
-    _write_boot_pid(root)
-    pidfile = boot_pid_path(root)
-    assert pidfile.is_file()
-    assert int(pidfile.read_text(encoding="utf-8").strip()) == os.getpid()
-    _clear_boot_pid(root)
-    assert not pidfile.exists()
-
-
-def test_pidfile_rejects_double_boot(home: Path) -> None:
-    root = _distro_root(home)
-    _write_boot_pid(root)  # 本进程即"活 pid"
-    with pytest.raises(ToolchainError, match="服务已在运行"):
-        _write_boot_pid(root)
-    _clear_boot_pid(root)
-
-
-def test_pidfile_recycles_stale(home: Path) -> None:
-    root = _distro_root(home)
-    pidfile = boot_pid_path(root)
-    pidfile.write_text("999999999\n", encoding="utf-8")  # 几乎不可能存活的 pid
-    _write_boot_pid(root)
-    assert int(pidfile.read_text(encoding="utf-8").strip()) == os.getpid()
-    _clear_boot_pid(root)
-
-
-def test_clear_pidfile_ignores_foreign_pid(home: Path) -> None:
-    root = _distro_root(home)
-    pidfile = boot_pid_path(root)
-    pidfile.write_text("999999999\n", encoding="utf-8")
-    _clear_boot_pid(root)  # 非 本进程 pid：不动
-    assert pidfile.read_text(encoding="utf-8").strip() == "999999999"
 
 
 # ── stop_boot_session ────────────────────────────────────────
@@ -398,28 +360,3 @@ def test_stop_nt_busy_ports_hint_windows(
     rc = stop_boot_session("generic", timeout=1.0)
     assert rc == 2
     assert "netstat" in capsys.readouterr().out
-
-
-def test_write_boot_pid_fails_closed_on_unknown(
-    home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """探测不可用（None）→ fail-closed 拒绝 + 人工处置文案。"""
-    from ghrah_toolchain import boot as boot_mod
-
-    root = _distro_root(home)
-    boot_pid_path(root).write_text("4242\n", encoding="utf-8")
-    monkeypatch.setattr(boot_mod, "_pid_alive", lambda pid: None)
-    with pytest.raises(ToolchainError, match="人工确认"):
-        _write_boot_pid(root)
-
-
-def test_write_boot_pid_recycles_on_dead_nt(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Windows 下 pid 死 → 陈旧 pidfile 正常回收（恒真桩缺陷消解）。"""
-    from ghrah_toolchain import boot as boot_mod
-
-    root = _distro_root(home)
-    boot_pid_path(root).write_text("4242\n", encoding="utf-8")
-    monkeypatch.setattr(boot_mod, "_pid_alive", lambda pid: False)
-    _write_boot_pid(root)
-    assert int(boot_pid_path(root).read_text(encoding="utf-8").strip()) == os.getpid()
-    _clear_boot_pid(root)

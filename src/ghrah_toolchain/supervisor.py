@@ -14,12 +14,11 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("name")
     parser.add_argument("token")
-    parser.add_argument("--no-webui", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
     )
-    return serve_instance(args.name, args.token, no_webui=args.no_webui)
+    return serve_instance(args.name, args.token)
 
 
 if __name__ == "__main__":

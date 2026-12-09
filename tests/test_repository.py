@@ -12,7 +12,6 @@ import test_install_packages as support
 
 from ghrah_toolchain.cli import main
 from ghrah_toolchain.errors import RuntimeRefError
-from ghrah_toolchain.layout import DistroToml
 from ghrah_toolchain.repository import RemoteRepository, RepositorySource
 from ghrah_toolchain.runtime_ref import RefSource, RuntimeRefManager
 
@@ -64,39 +63,21 @@ def test_invalid_remote_source_does_not_echo_credentials(value):
     assert "secret" not in str(exc.value) and "token@" not in str(exc.value)
 
 
-def test_remote_install_fetch_check_and_update(home, repo, remote, fake_build, capsys):
-    url = remote.as_uri()
-    assert main(["distro", "install", "demo", "--from", url, "--ref", "branch:main", "--json"]) == 0
-    first = json.loads(capsys.readouterr().out)["data"]
-    config = DistroToml.load(home / "demo")
-    assert config.repo_url == url and config.repo_path == ""
-    assert config.ref_fetch_on_update is True
-    assert main(["config", "get", "demo", "distro.repo.url", "--json"]) == 0
-    item = json.loads(capsys.readouterr().out)["data"]["distro.repo.url"]
-    assert item["value"] == url and item["read_only"] is True
-    assert not (home / "demo" / "current" / ".git").exists()
-    mirror = RemoteRepository(home, RepositorySource.parse(url))
-    assert mirror.cached().is_dir()
-    head_before = support._git(mirror.path, "rev-parse", "refs/heads/main")
+def test_remote_source_refreshes_explicitly_for_development(home, repo, remote):
+    mirror = RemoteRepository(home, RepositorySource.parse(remote.as_uri()))
+    with mirror.prepare(refresh=False, allow_clone=True) as path:
+        head_before = support._git(path, "rev-parse", "refs/heads/main")
     candidate = support._commit(repo, "b", "2026-10-01T10:00:00 +0000")
     support._git(repo, "push", str(remote), "main")
-    assert main(["update", "demo", "--check", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["data"]["update_available"] is False
-    assert support._git(mirror.path, "rev-parse", "refs/heads/main") == head_before
-    assert main(["update", "demo", "--json"]) == 0
-    second = json.loads(capsys.readouterr().out)["data"]
-    assert second["commit"] == candidate and second["commit"] != first["commit"]
-    # 已有实例保持 URL；缓存路径不是第二份配置来源。
-    assert DistroToml.load(home / "demo").repo_url == url
-    assert len(fake_build.calls["build"]) == 2
-    # 删除远端模拟断网：--no-fetch 仍能复用缓存，默认联网更新必须报错且保留 current。
+    assert support._git(mirror.cached(), "rev-parse", "refs/heads/main") == head_before
+    with mirror.prepare(refresh=True, allow_clone=False) as path:
+        assert support._git(path, "rev-parse", "refs/heads/main") == candidate
     shutil.rmtree(remote)
-    assert main(["update", "demo", "--no-fetch", "--json"]) == 0
-    capsys.readouterr()
-    before = (home / "demo" / "current").readlink()
-    assert main(["update", "demo", "--json"]) == 1
-    assert json.loads(capsys.readouterr().out)["data"] is None
-    assert (home / "demo" / "current").readlink() == before
+    assert support._git(mirror.cached(), "rev-parse", "refs/heads/main") == candidate
+    with pytest.raises(RuntimeRefError):
+        with mirror.prepare(refresh=True, allow_clone=False):
+            pytest.fail("远端丢失后不能同步")
+    assert support._git(mirror.cached(), "rev-parse", "refs/heads/main") == candidate
 
 
 def test_remote_latest_uses_default_branch_and_tags_are_unambiguous(home, repo, remote):
@@ -127,32 +108,24 @@ def test_remote_latest_uses_default_branch_and_tags_are_unambiguous(home, repo, 
         )
 
 
-def test_failed_clone_leaves_no_cache_or_install_config(home, tmp_path, fake_build, capsys):
+def test_failed_clone_leaves_no_cache_or_install_config(home, tmp_path):
     url = (tmp_path / "missing.git").as_uri()
-    assert main(["install", "demo", "--repo", url, "--json"]) == 1
-    capsys.readouterr()
     mirror = RemoteRepository(home, RepositorySource.parse(url))
+    with pytest.raises(RuntimeRefError):
+        with mirror.prepare(refresh=False, allow_clone=True):
+            pytest.fail("不能克隆不存在的仓")
     assert not mirror.path.exists() and not list(mirror.root.glob(".clone-*"))
     assert not (home / "demo" / "distro.toml").exists()
     assert not (home / "boot.toml").exists()
 
 
-def test_check_missing_cache_is_readonly(home, tmp_path, fake_build, capsys):
-    root = home / "demo"
-    root.mkdir(parents=True)
-    # 无 current 时 --check 先报告未安装，不会为 URL 自动 clone。
-    (root / "distro.toml").write_text('[distro.repo]\nurl="https://example.org/repo.git"\n')
-    assert main(["update", "demo", "--check", "--json"]) == 1
-    capsys.readouterr()
-    assert not (home / ".cache").exists()
-
-
-def test_git_missing_fails_before_install_writes(home, repo, monkeypatch, capsys):
+def test_git_missing_fails_before_remote_cache_writes(home, remote, monkeypatch):
     monkeypatch.setattr("ghrah_toolchain.repository.shutil.which", lambda _: None)
-    assert main(["install", "demo", "--repo", str(repo), "--json"]) == 1
-    data = json.loads(capsys.readouterr().out)
-    assert "需要 Git" in data["diagnostics"][0]
-    assert not home.exists()
+    mirror = RemoteRepository(home, RepositorySource.parse(remote.as_uri()))
+    with pytest.raises(RuntimeRefError, match="需要 Git"):
+        with mirror.prepare(refresh=False, allow_clone=True):
+            pytest.fail("无 Git 时不能构建 Git 缓存")
+    assert not mirror.path.exists()
 
 
 def test_cache_origin_mismatch_is_not_reused(home, remote):
@@ -164,25 +137,26 @@ def test_cache_origin_mismatch_is_not_reused(home, remote):
         mirror.cached()
 
 
-def test_installed_status_does_not_need_git(home, repo, fake_build, monkeypatch, capsys):
-    assert main(["install", "demo", "--repo", str(repo)]) == 0
-    capsys.readouterr()
+def test_installed_status_does_not_need_git(home, monkeypatch, capsys):
+    from formal_generation_fixture import generation
+
+    from ghrah_toolchain.runtime_ref import repoint_current
+
+    root = home / "demo"
+    generation(root / "generations" / "first")
+    repoint_current(root, "first")
     monkeypatch.setattr("ghrah_toolchain.repository.shutil.which", lambda _: None)
     assert main(["status", "demo", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["data"]["installation"]["state"] == "ready"
 
 
-def test_remote_check_after_cache_removal_never_reclones(home, remote, fake_build, capsys):
-    url = remote.as_uri()
-    assert main(["install", "demo", "--repo", url]) == 0
-    capsys.readouterr()
-    cache = RemoteRepository(home, RepositorySource.parse(url))
-    shutil.rmtree(cache.root)
-    assert main(["update", "demo", "--check", "--json"]) == 1
-    assert "缓存" in json.loads(capsys.readouterr().out)["diagnostics"][0]
-    assert not cache.root.exists()
-    assert main(["update", "demo", "--no-fetch", "--json"]) == 1
-    capsys.readouterr()
-    assert not cache.path.exists()
-    assert main(["update", "demo", "--fetch", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["data"]["state"] == "installed"
+def test_reading_missing_remote_cache_never_reclones(home, remote):
+    mirror = RemoteRepository(home, RepositorySource.parse(remote.as_uri()))
+    with mirror.prepare(refresh=False, allow_clone=True):
+        pass
+    shutil.rmtree(mirror.root)
+    with pytest.raises(RuntimeRefError, match="缓存"):
+        mirror.cached()
+    assert not mirror.root.exists()
+    with mirror.prepare(refresh=True, allow_clone=True) as path:
+        assert path.is_dir()

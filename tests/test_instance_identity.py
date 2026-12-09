@@ -15,7 +15,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -23,8 +22,8 @@ from pathlib import Path
 
 import psutil
 import pytest
+from formal_generation_fixture import generation, interpreter
 
-from ghrah_toolchain.boot import os_server_entry
 from ghrah_toolchain.errors import ToolchainError
 from ghrah_toolchain.instances import (
     _claim_record,
@@ -45,29 +44,21 @@ def _port() -> int:
         return sock.getsockname()[1]
 
 
-def _install_stub_subject(generation: Path) -> None:
-    """放一个「起得来但不监听端口」的后端入口：只为让监督进程走到 ``.boot.pid``。"""
-    entry = os_server_entry(generation)
-    entry.parent.mkdir(parents=True, exist_ok=True)
-    if sys.platform == "win32":
-        # 入口必须是真实 PE：拷一份解释器，无参启动且 stdin 已 EOF → 立即退出。
-        shutil.copy(sys.executable, entry)
-    else:
-        entry.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n", encoding="utf-8")
-        entry.chmod(0o755)
-
-
 @pytest.fixture
 def installed(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setenv("GHRAH_HOME", str(tmp_path))
     root = tmp_path / "demo"
-    generation = root / "generations" / "v1"
-    generation.mkdir(parents=True)
+    target = root / "generations" / "v1"
+    generation(target)
     (root / "distro.toml").write_text(
         f"[runtime]\nsubject_port = {_port()}\nwebui_port = {_port()}\n", encoding="utf-8"
     )
     repoint_current(root, "v1")
-    _install_stub_subject(generation)
+    if sys.platform != "win32":
+        interpreter(
+            target,
+            "import time\nfrom pathlib import Path\nPath('init.pid').write_text(str(__import__('os').getpid()))\ntime.sleep(30)\n",
+        )
     yield root
     # 合成记录可能故意指向本进程（pid 复用语义）；此时绝不能对它发停止信号。
     try:
@@ -85,25 +76,20 @@ def _until(predicate, timeout: float = 15) -> None:
     deadline = time.monotonic() + timeout
     while not predicate():
         if time.monotonic() > deadline:
-            pytest.fail("等待监督进程写入 .boot.pid 超时")
+            pytest.fail("等待监督进程启动代内 Init 超时")
         time.sleep(0.05)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="正式发行版当前使用 Unix IPC")
 def test_recorded_pid_is_the_supervisor_process(installed: Path) -> None:
-    """记录 + 状态里的 pid 必须是监督进程本身，而不是拉起它的启动器。"""
-    start_instance("demo", no_webui=True)
-    _until(lambda: (installed / ".boot.pid").is_file())
-
-    # .boot.pid 由监督进程用 os.getpid() 写入，是唯一不依赖父进程猜测的锚点。
-    supervisor_pid = int((installed / ".boot.pid").read_text(encoding="utf-8").strip())
+    """记录的 PID 是代内 Init 的实际监督者。"""
+    start_instance("demo")
+    _until(lambda: (installed / "init.pid").is_file())
+    init_pid = int((installed / "init.pid").read_text())
     status = instance_status("demo")
-
     assert status["state"] == "starting"
-    assert status["pid"] == supervisor_pid, (
-        "实例记录跟踪的不是真正运行监督进程的 pid"
-        f"（记录: {status['pid']}；监督进程: {supervisor_pid}）"
-    )
-    assert stop_instance("demo", timeout=10) == 0
+    assert status["pid"] == psutil.Process(init_pid).ppid()
+    stop_instance("demo", timeout=10)
 
 
 def test_claim_moves_pid_and_create_time_to_the_owner(installed: Path) -> None:
@@ -192,7 +178,7 @@ def test_supervisor_spawn_has_no_console_window(
 
     monkeypatch.setattr("ghrah_toolchain.instances.subprocess.Popen", fake_popen)
     with pytest.raises(RuntimeError):
-        start_instance("demo", no_webui=True)
+        start_instance("demo")
 
     flags = captured["creationflags"]
     assert flags & subprocess.CREATE_NO_WINDOW

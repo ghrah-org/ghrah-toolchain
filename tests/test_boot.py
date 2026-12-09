@@ -28,11 +28,9 @@ from ghrah_toolchain.boot import (
     os_server_command,
     resolve_boot_target,
     resolve_data_root,
-    run_boot,
 )
 from ghrah_toolchain.layout import (
     ENV_ABILITY_INSTALL_ROOT,
-    BootToml,
     DistroLayout,
     DistroToml,
     ensure_ability_dir,
@@ -351,119 +349,6 @@ def distro_with_mock_os(tmp_path: Path):
     return tmp_path, layout
 
 
-async def test_run_boot_env_injection_and_supervision(
-    distro_with_mock_os, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free_port_factory
-) -> None:
-    """spawn OS → env 六项注入指向数据盘 → cwd=current → 停止信号逆序收束。"""
-    root, layout = distro_with_mock_os
-    dump = tmp_path / "os_env.json"
-    monkeypatch.setenv("BOOT_TEST_ENV_DUMP", str(dump))
-    monkeypatch.setenv("GHRAH_SUBJECT_ABILITY_SOURCE", "legacy")
-    with (layout.root / "distro.toml").open("a") as configuration:
-        configuration.write('\n[runtime.env]\nGHRAH_SUBJECT_ABILITY_SOURCE = "builtin"\n')
-    target = resolve_boot_target("generic", None, root=root)
-    port = free_port_factory()
-    stop = asyncio.Event()
-    task = asyncio.create_task(
-        run_boot(
-            target,
-            no_webui=True,
-            subject_port=port,
-            stop_event=stop,
-        )
-    )
-    try:
-        await asyncio.wait_for(_wait_dump(dump), timeout=15.0)
-    finally:
-        stop.set()
-        code = await asyncio.wait_for(task, timeout=15.0)
-    assert code == 0
-
-    import json
-
-    os_env = json.loads(dump.read_text(encoding="utf-8"))
-    data_root = root / "generic" / "data"
-    assert os_env["GHRAH_SUBJECT_DB_PATH"] == str(data_root / "subject.db")
-    assert os_env["GHRAH_SUBJECT_TASKSTORE_DB"] == str(data_root / "taskstore.sqlite3")
-    assert os_env["GHRAH_SUBJECT_MANIFEST_ROOT"] == str(data_root / "manifests")
-    assert os_env["GHRAH_SUBJECT_PROJECT_DEFAULT_ROOT_LOCATOR_TEMPLATE"] == str(
-        data_root / "projects" / "{project_id}"
-    )
-    assert os_env["GHRAH_SUBJECT_WORKSPACE_ROOT"] == str(data_root / "workspace")
-    assert os_env["GHRAH_SUBJECT_SERVER_HOST"] == "127.0.0.1"
-    assert os_env["GHRAH_SUBJECT_SERVER_PORT"] == str(port)
-    assert os_env["GHRAH_DATA_ROOT"] == str(data_root)
-    assert os_env["GHRAH_DISTRO_ROOT"] == str(layout.root)
-    assert os_env["GHRAH_GENERATION_ID"] == target.version
-    assert os_env["GHRAH_SUBJECT_ABILITY_INSTALL_ROOT"] == str(layout.root / "ability")
-    assert os_env["GHRAH_SUBJECT_ABILITY_SOURCE"] == "builtin"
-    # 数据盘目录已物化
-    for sub in ("manifests", "projects", "workspace"):
-        assert (data_root / sub).is_dir()
-    assert (layout.root / "ability").is_dir()
-
-
-@pytest.mark.parametrize(
-    "variable",
-    [
-        "GHRAH_SUBJECT_DB_PATH",
-        "GHRAH_DATA_ROOT",
-        "GHRAH_DISTRO_ROOT",
-        "GHRAH_GENERATION_ID",
-    ],
-)
-async def test_distro_environment_cannot_override_managed_paths(
-    distro_with_mock_os, variable
-) -> None:
-    from ghrah_toolchain.errors import ToolchainError
-
-    root, layout = distro_with_mock_os
-    with (layout.root / "distro.toml").open("a") as configuration:
-        configuration.write(f'\n[runtime.env]\n{variable} = "/tmp/another.db"\n')
-    with pytest.raises(ToolchainError, match="runtime.env"):
-        target = resolve_boot_target("generic", None, root=root)
-        await run_boot(target, no_webui=True)
-
-
-async def test_run_boot_os_exit_returns_failure(distro_with_mock_os, free_port_factory) -> None:
-    """OS 子进程意外退出 → run_boot 返回 1（其余子进程已收束）。"""
-    root, layout = distro_with_mock_os
-    bin_dir = layout.current / "env" / ".venv" / "bin"
-    server = bin_dir / "ghrah-subject-server"
-    # 覆写为「起健康端点后立即退出」的 OS
-    port_holder = {"port": free_port_factory()}
-    script = (
-        "import os, threading\n"
-        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
-        f"port = {port_holder['port']}\n"
-        "class H(BaseHTTPRequestHandler):\n"
-        "    def do_GET(self):\n"
-        "        self.send_response(200)\n"
-        "        self.end_headers()\n"
-        "        self.wfile.write(b'{}')\n"
-        "    def log_message(self, *a):\n"
-        "        pass\n"
-        "srv = HTTPServer(('127.0.0.1', port), H)\n"
-        "import threading\n"
-        "t = threading.Thread(target=srv.serve_forever, daemon=True)\n"
-        "t.start()\n"
-        "import sys\n"
-        "sys.exit(3)\n"
-    )
-    server.write_text(
-        f"#!/bin/sh\nexec {sys.executable} -c {script!r}\n",
-        encoding="utf-8",
-    )
-    server.chmod(0o755)
-    target = resolve_boot_target("generic", None, root=root)
-    # 需要绕开「健康检查未过即视为失败」的路径：run_boot 的 stack.start() 若
-    # OS 已退出，wait_for_server 会超时抛错——此用例断言该失败可被收束。
-    with pytest.raises((TimeoutError, Exception)):
-        await asyncio.wait_for(
-            run_boot(target, no_webui=True, subject_port=free_port_factory()), timeout=15.0
-        )
-
-
 async def _wait_dump(dump: Path, timeout: float = 15.0) -> None:
     deadline = asyncio.get_event_loop().time() + timeout
     while not dump.is_file():
@@ -558,89 +443,34 @@ def test_resolve_boot_target_ref_last_good_missing(tmp_path: Path) -> None:
         resolve_boot_target("generic", None, root=tmp_path, ref="last-good")
 
 
-async def test_run_boot_restore_snapshot_with_yes(
-    distro_with_mock_os, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """--restore-snapshot --yes：恢复最近快照 → 重指 current → 启动（跳过确认）。"""
-    import ghrah_toolchain.boot as boot_mod
+def test_restore_snapshot_with_yes(distro_with_mock_os, monkeypatch):
+    from ghrah_toolchain import boot
 
     root, _ = distro_with_mock_os
     _make_last_good(root)
     snap = _make_fake_snapshot(root)
-    restored: list[Path] = []
-    monkeypatch.setattr(
-        boot_mod.snapshot,
-        "restore",
-        lambda layout_, toml, snap_: restored.append(snap_) or "2026.09",
-    )
-    repointed: list[tuple[str, str]] = []
-    real_repoint = boot_mod.repoint_current
-    monkeypatch.setattr(
-        boot_mod,
-        "repoint_current",
-        lambda distro_root, ver: (
-            repointed.append((str(distro_root), ver)) or real_repoint(distro_root, ver)
-        ),
-    )
-    monkeypatch.setattr(boot_mod, "BootStack", _StubStack)
+    restored = []
+    monkeypatch.setattr(boot.snapshot, "restore", lambda *args: restored.append(args[-1]))
     target = resolve_boot_target("generic", None, root=root, ref="last-good")
-    stop = asyncio.Event()
-    stop.set()
-    code = await run_boot(target, no_webui=True, restore_snapshot=True, yes=True, stop_event=stop)
-    assert code == 0
+    boot.restore_boot_snapshot(target, yes=True)
     assert restored == [snap]
-    assert repointed == [(str(root / "generic"), "2026.09")]
 
 
-async def test_run_boot_restore_snapshot_confirm_declined(
-    distro_with_mock_os, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """交互二次确认拒绝 → 中止恢复并报错。"""
+@pytest.mark.parametrize(("interactive", "diagnostic"), [(False, "--yes"), (True, "已取消")])
+def test_restore_snapshot_requires_confirmation(
+    distro_with_mock_os, monkeypatch, interactive, diagnostic
+):
+    from ghrah_toolchain.boot import restore_boot_snapshot
+    from ghrah_toolchain.errors import ToolchainError
 
     root, _ = distro_with_mock_os
     _make_last_good(root)
     _make_fake_snapshot(root)
-    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: interactive, raising=False)
     monkeypatch.setattr("builtins.input", lambda *a: "n")
     target = resolve_boot_target("generic", None, root=root, ref="last-good")
-    from ghrah_toolchain.errors import ToolchainError
-
-    with pytest.raises(ToolchainError, match="已取消"):
-        await run_boot(target, no_webui=True, restore_snapshot=True, stop_event=asyncio.Event())
-
-
-async def test_run_boot_restore_snapshot_requires_yes_when_non_tty(
-    distro_with_mock_os, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """非交互 stdin 未给 --yes → 拒绝恢复。"""
-
-    root, _ = distro_with_mock_os
-    _make_last_good(root)
-    _make_fake_snapshot(root)
-    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
-    target = resolve_boot_target("generic", None, root=root, ref="last-good")
-    from ghrah_toolchain.errors import ToolchainError
-
-    with pytest.raises(ToolchainError, match="--yes"):
-        await run_boot(target, no_webui=True, restore_snapshot=True, stop_event=asyncio.Event())
-
-
-async def test_run_boot_updates_last_good_after_start(
-    distro_with_mock_os, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """健康检查通过后更新 last-good 符号链接 + boot.toml.last_good（失败仅告警）。"""
-    import ghrah_toolchain.boot as boot_mod
-
-    root, layout = distro_with_mock_os
-    monkeypatch.setattr(boot_mod, "BootStack", _StubStack)
-    target = resolve_boot_target("generic", None, root=root)
-    stop = asyncio.Event()
-    stop.set()
-    code = await run_boot(target, no_webui=True, stop_event=stop)
-    assert code == 0
-    assert layout.last_good.is_symlink()
-    assert layout.last_good.resolve().name == "2026.09"
-    assert BootToml.load(root).last_good == "generic/2026.09"
+    with pytest.raises(ToolchainError, match=diagnostic):
+        restore_boot_snapshot(target, yes=False)
 
 
 # ── 双段解析（generations ∪ versions 并存期） ────────────────
@@ -805,44 +635,6 @@ def gen_distro_with_mock_os(tmp_path: Path):
     return tmp_path, layout
 
 
-async def test_run_boot_gen_form_env_injection_and_cwd(
-    gen_distro_with_mock_os, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free_port_factory
-) -> None:
-    """代形态 run_boot 端到端——OS 取代内 env（发行级入口已删）、env 六项、cwd=current。"""
-    root, layout = gen_distro_with_mock_os
-    dump = tmp_path / "os_gen_env.json"
-    monkeypatch.setenv("BOOT_TEST_ENV_DUMP", str(dump))
-    target = resolve_boot_target("generic", None, root=root)
-    port = free_port_factory()
-    stop = asyncio.Event()
-    task = asyncio.create_task(run_boot(target, no_webui=True, subject_port=port, stop_event=stop))
-    try:
-        await asyncio.wait_for(_wait_dump(dump), timeout=15.0)
-    finally:
-        stop.set()
-        code = await asyncio.wait_for(task, timeout=15.0)
-    assert code == 0
-
-    import json
-
-    os_env = json.loads(dump.read_text(encoding="utf-8"))
-    data_root = root / "generic" / "data"
-    assert os_env["GHRAH_SUBJECT_DB_PATH"] == str(data_root / "subject.db")
-    assert os_env["GHRAH_SUBJECT_TASKSTORE_DB"] == str(data_root / "taskstore.sqlite3")
-    assert os_env["GHRAH_SUBJECT_MANIFEST_ROOT"] == str(data_root / "manifests")
-    assert os_env["GHRAH_SUBJECT_PROJECT_DEFAULT_ROOT_LOCATOR_TEMPLATE"] == str(
-        data_root / "projects" / "{project_id}"
-    )
-    assert os_env["GHRAH_SUBJECT_WORKSPACE_ROOT"] == str(data_root / "workspace")
-    assert os_env["GHRAH_SUBJECT_SERVER_HOST"] == "127.0.0.1"
-    assert os_env["GHRAH_SUBJECT_SERVER_PORT"] == str(port)
-    assert os_env["BOOT_TEST_CWD"] == str((root / "generic" / "generations" / "2026.09").resolve())
-    assert os_env["GHRAH_DATA_ROOT"] == str(data_root)
-    assert os_env["GHRAH_DISTRO_ROOT"] == str(layout.root)
-    assert os_env["GHRAH_GENERATION_ID"] == target.version
-    assert os_env["GHRAH_SUBJECT_ABILITY_INSTALL_ROOT"] == str(layout.root / "ability")
-
-
 # ── webui 静态 serve / --webui-dev ───────────────────────────
 
 
@@ -922,55 +714,3 @@ def test_webui_dev_dir_unavailable_fail_closed(tmp_path: Path) -> None:
         webui_dev_dir(target, None)
     with pytest.raises(ToolchainError, match="--webui-dev-dir"):
         webui_dev_dir(target, tmp_path / "nope")
-
-
-async def test_run_boot_static_webui_end_to_end(
-    gen_distro_with_mock_os, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free_port_factory
-) -> None:
-    """代目标 run_boot → webui 静态 serve 基座 dist + WS 注入；stop 后端口释放。"""
-    import http.client
-
-    from ghrah_toolchain.lifecycle import port_in_use
-
-    root, layout = gen_distro_with_mock_os
-    dist = root / "generic" / "versions" / "2026.09" / "observer-web" / "dist"
-    (dist / "assets").mkdir(parents=True)
-    (dist / "index.html").write_text(
-        "<!doctype html><html><head>"
-        '<script type="module" src="/assets/app.js"></script>'
-        "</head><body></body></html>",
-        encoding="utf-8",
-    )
-    (dist / "assets" / "app.js").write_text("console.log('app')\n", encoding="utf-8")
-    monkeypatch.setenv("BOOT_TEST_ENV_DUMP", str(tmp_path / "os_gen_env.json"))
-    target = resolve_boot_target("generic", None, root=root)
-    sport, wport = free_port_factory(), free_port_factory()
-    stop = asyncio.Event()
-    task = asyncio.create_task(
-        run_boot(target, no_browser=True, subject_port=sport, webui_port=wport, stop_event=stop)
-    )
-    try:
-        deadline = asyncio.get_event_loop().time() + 15.0
-        while not port_in_use("127.0.0.1", wport):
-            assert asyncio.get_event_loop().time() < deadline, "静态 webui 未探活"
-            await asyncio.sleep(0.2)
-        conn = http.client.HTTPConnection("127.0.0.1", wport, timeout=5.0)
-        conn.request("GET", "/")
-        resp = conn.getresponse()
-        body = resp.read().decode("utf-8")
-        conn.close()
-        assert resp.status == 200
-        assert f'window.__GHRAH_SUBJECT_WS_URL__="ws://127.0.0.1:{sport}/ws"' in body
-        conn = http.client.HTTPConnection("127.0.0.1", wport, timeout=5.0)
-        conn.request("GET", "/assets/app.js")
-        assert conn.getresponse().status == 200
-        conn.close()
-    finally:
-        stop.set()
-        code = await asyncio.wait_for(task, timeout=15.0)
-    assert code == 0
-    # stop 后端口释放
-    deadline = asyncio.get_event_loop().time() + 5.0
-    while port_in_use("127.0.0.1", wport):
-        assert asyncio.get_event_loop().time() < deadline, "webui 端口未释放"
-        await asyncio.sleep(0.2)

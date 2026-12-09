@@ -70,7 +70,7 @@ def test_background_supervisor_observes_stopping_record_without_console(tmp_path
         return 0
 
     monkeypatch.setattr(instances, "run_boot", boot)
-    assert instances.serve_instance("test", "test", no_webui=True) == 0
+    assert instances.serve_instance("test", "test") == 0
     assert transitions[-1][2] == "stopped"
 
 

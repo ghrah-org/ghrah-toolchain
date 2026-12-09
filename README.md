@@ -7,7 +7,7 @@
 
 九夏／ghrah 的独立工具链 CLI：提供安装与配置、源码组合的离线校验、构建，以及实例的后台启停与日志查询。
 
-> 本工具链取代已冻结的 [`ghrah-bootloader`](https://github.com/ghrah/ghrah-bootloader)。旧 `boot` / `runtime` 命令只在迁移期保留兼容语义；新脚本与文档请使用 `ghrah`。
+> 本工具链取代已冻结的 [`ghrah-bootloader`](https://github.com/ghrah/ghrah-bootloader)。发行版构建、安装和启停均使用 `ghrah`。
 
 工具链支持 Python **3.15.x**，开发环境默认使用 **3.15.2**。推荐使用 uv 进行开发与构建；前端构建还需要 pnpm 和 Node ≥26。工具链自身的 Python 版本与被部署发行版的 Python 环境分别管理。
 
@@ -43,7 +43,7 @@ ghrah distro start generic
 本地源码仓同样可用：
 
 ```sh
-ghrah distro install local --repo /path/to/ghrah-monorepo --ref commit:COMMIT
+ghrah distro install local --release /path/to/release
 ```
 
 ## 安装与开发
@@ -80,7 +80,7 @@ ghrah check --service-manifest ./services/names.toml
 ghrah check --distribution-manifest ./distribution.toml --json
 ```
 
-组件使用 Schema 3，服务使用 Schema 1，发行版使用 Schema 2。发行版的离线校验读取本地组件和随源码交付的服务定义。远端固定提交和构建生成的服务定义会在 `metadata` 中列为待解析引用，实际构建时解析并核验这些引用。
+组件使用 Schema 3，服务使用 Schema 1，发行版使用 Schema 3。发行版的离线校验读取本地组件和随源码交付的服务定义。远端固定提交和构建生成的服务定义会在 `metadata` 中列为待解析引用，实际构建时解析并核验这些引用。
 
 独立组件可从固定提交构建，支持组件 Schema 2 原型和新版 Schema 3。构建成功后发布带摘要的制品目录。 [组件清单与构建](docs/component-manifest.md)
 
@@ -114,69 +114,17 @@ ghrah distro update subject-project --release ./dist/subject-project-next
 ghrah distro start subject-project
 ```
 
-新版发行版由 `ghrah start <实例名>` 或 `ghrah distro start <实例名>` 启动。工具链按安装代的制品锁选择旧 `ghrah-init` 或新 `ghrah-service-manager`。Schema 2 的 `system.init` 和直接启动命令 `ghrah-init` 已弃用，兼容期内仍可使用。Schema 2 文件仍需指定 `system.init`。
-
-支持协议 v2 的运行实例可用 `ghrah service status` 查询默认实例，用 `ghrah distro <实例名> service status` 查询指定实例。服务菜单提供 `start <服务 ID>` 和 `stop <服务 ID>`，作用于当次运行。整实例仍由 `ghrah start` 和 `ghrah stop` 管理。
-
-安装和更新会核验组件及 wheel，并用代内 Init 执行启动前预检。更新在实例停止后备份数据并切换 `current`。Init 报告就绪后更新 `last-good`，状态和日志记录实际 Observer 地址与就绪回执。候选未就绪即退出时，`current` 回到可验证的上次成功代，随后可用同一名称启动。数据快照保留供显式恢复。
-
-### 安装旧版源码仓发行版
-
-首次安装需要明确的运行时源码仓，可使用远程 URL 或已有本地路径：
+正式发行版由 `ghrah start <实例名>` 或 `ghrah distro start <实例名>` 启动。工具链从安装代的运行描述校验并启动正式服务管理器。旧原型发行版可从正式源码重新构建，再用新实例名安装。
 
 ```sh
-ghrah distro install generic --from https://github.com/ghrah-org/ghrah-monorepo.git --ref branch:main
-ghrah distro start generic
-ghrah distro status generic
-ghrah distro list
-ghrah distro logs generic --tail 100
-ghrah distro stop generic
+ghrah distro local service status --json
+ghrah distro local service stop room-composer
+ghrah distro local service disable room-composer
+ghrah distro logs local --tail 100
+ghrah distro stop local
 ```
 
-create 与 install 使用同一安装流程，创建实例后不自动启动。安装的位置位于 ~/.ghrah。可用 GHRAH_HOME 显式指定安装路径。
-
-`--repo` 与 `--from` 同义，支持本地 Git 路径、HTTPS／HTTP、SSH URL，以及 `git@host:org/repo.git` 形式；file URL 可用于本机 Git 远端。安装会将候选解析为完整提交 ID，再构建和准备运行环境，不是把远程仓直接放进运行目录。registry 和发行包归档安装器尚未提供。可指定 `--subject-port` 与 `--webui-port`，便于多实例并行。构建、环境准备与试运行阶段会输出进度；首次安装失败会清除本次生成的实例声明，成功后才报告已安装。
-
-```sh
-# 复用系统 Git 的 SSH 认证
-ghrah distro install generic --from git@github.com:ghrah-org/ghrah-monorepo.git --ref branch:main
-# 标签（包括带注释标签）或固定提交
-ghrah distro install release --from https://example.org/org/runtime.git --ref tag:v1.0.0
-# 本地来源继续可用
-ghrah distro install local --repo /path/to/ghrah-monorepo --ref commit:COMMIT
-```
-
-HTTPS 使用系统 Git 的 credential helper，SSH 使用现有密钥／agent。URL 不接受密码、HTTPS 内嵌用户名／令牌、查询参数或片段，认证应先在 Git 侧配置。远程操作禁用终端密码询问；默认 SSH 使用 BatchMode，已有 GIT_SSH_COMMAND 则沿用。网络／认证失败或超时会报错，不切换 current。
-
-远程来源写入实例 `distro.toml` 的 `[distro.repo].url`，本地来源继续使用 `.path`，二者不能同时设置。实际裸仓缓存放在 `<GHRAH_HOME>/.cache/repositories/<URL摘要>/repo.git`；克隆在临时目录完成后落位，同一来源的准备与构建使用同一缓存锁。运行代不依赖该缓存，清理缓存不会删除已安装产物或业务数据。
-
-远程 `latest` 选择缓存 HEAD 所指的默认分支；同步时重新核对远端默认分支。普通本地工作树继续保留现有按 ref 提交日期选择的 latest，裸仓使用 HEAD；需要稳定版本时明确使用 branch/tag/commit。工具链不读取 Git 子模块或 Git LFS 的外部内容，安装所需源码应包含在该提交中。
-
-构建产物的 `manifest.json` 记录源提交 `.python-version` 中的运行时数字版本，安装和产物验证据此选择解释器，不继承工具链的 Python 3.15。没有版本声明的旧式 ghrah 来源／产物暂沿用 3.11 基线；此兼容规则只服务现有 ghrah 构建链，后续通用组件需要显式运行时契约。所需解释器由 uv 查找或安装。
-
-已有的短命令 `install/create`、`start/boot`、`stop`、`restart`、`status`、`list/ps`、`logs`、`config` 与规范 `distro` 分组使用同一处理函数。运行实例与当前源码工作区分开，cwd 不改变被管理的实例。
-
-**start 默认立即返回。** 返回 starting 表示已提交后台启动，不代表健康检查已通过。后台监督进程脱离终端，接管 Subject 和静态前端；关闭启动 shell 不会终止监督关系。通过 list 查看 running／failed，通过 logs 查看启动及运行输出。重复 start 不会再起一份监督者，重复 stop 返回成功。
-
-```sh
-ghrah start generic --json
-ghrah ps --json
-ghrah start generic --foreground
-ghrah distro restart generic
-ghrah distro default generic
-```
-
---foreground 显式占用当前终端，适合诊断。默认不自动打开浏览器。boot 保留为 start 的迁移别名，也采用后台语义；救援或前端开发模式须显式加 --foreground，避免无意执行交互操作。
-
-`status` 分开显示安装代、监督进程状态和配置地址，不会因读取状态而 fetch、构建或启动；`running` 表示启动健康检查曾通过，当前健康不会被自动重新探测。`default` 显式选择默认已安装实例，省略名称时使用该设置，不读取源码清单的 default_distro。
-
-每次后台启动创建独立日志，位于 <安装域>/<实例>/logs/；Subject 输出和监督者错误均写入其中。当前尚未自动轮转日志。正常 stop 会收束子进程后再报告停止；POSIX 支持启动中取消和 SIGHUP 收束。监督者被 SIGKILL 等不可捕获方式杀死时的内核级子进程兜底尚未实现。Windows 上的后台启动／状态／停止已真机验收：venv 与 console-script 入口会多一层启动器，因此实例记录里的 pid 以监督进程自注册为准（见 `ghrah_toolchain.instances._claim_record`），而不是 `Popen` 返回的启动器 pid。
-
-```sh
-ghrah distro logs generic --follow
-```
-
-日志跟随会切换到重新启动后的新会话；Ctrl+C 只退出读取，实例继续运行。跟随器也能识别文件替换及已观察到的截断，但工具链尚未实现写入端的自动轮转。
+`start/stop` 改变当次运行，`enable/disable` 持久化下次开机的选择。安装代可独立部署，预检读取实例数据根上的 SQLite 策略，校验发行版的有效开机图，再切换 `current`。空数据根可直接首装。
 
 ## 管理 Ability 包
 
@@ -211,19 +159,13 @@ ghrah ability uninstall acme.reporting --all --yes
 ## 更新已安装实例
 
 ```sh
-ghrah distro update generic --check --json
-ghrah distro stop generic
-ghrah distro update generic
-ghrah distro start generic
+ghrah distro update local --release /path/to/candidate --check
+ghrah distro stop local
+ghrah distro update local --release /path/to/candidate
+ghrah distro start local
 ```
 
-`--check` 只比较源仓本地可见的提交，不 fetch、不构建、不拍快照、不切换；不能同时使用 `--fetch`。执行更新时可显式 `--fetch`，失败立即终止，不把旧的本地结果当成远端最新结果。`--source commit:COMMIT`（或 `--ref`）只覆盖本次候选；长期跟踪来源通过下节配置修改。
-
-新建远程实例的 `fetch_on_update` 默认为 true，本地实例默认为 false。远程 update 默认同步缓存；`update --no-fetch` 仅使用已有缓存，适合离线复用。首次远程 install 必须克隆；缓存丢失后 `update --check` 不会下载，`update --no-fetch` 会报错，使用 `update --fetch` 可重建。再次 install 根据该实例的 fetch_on_update 选择是否刷新已有缓存。`--repo` 覆盖只影响本次操作，不悄悄重写已保存的来源。
-
-更新要求实例完全停止，包括尚未监听端口的 starting 阶段。普通更新保存已有数据，沿用门禁→快照→切换 current 的流程，不自动重启，不恢复旧数据。相同组合代不重复切换或拍快照。切换失败尝试回退；回退本身失败会明确报告并保留恢复产物。运行中的其他实例不因本实例构建而被停止。
-
-full／data 门禁仍未实现，选择它们会在构建前失败。数据快照恢复会丢弃快照之后的写入，仅通过显式救援参数及确认执行；普通 start/update 不进行数据恢复。独立的 `distro rollback/uninstall` 命令尚未提供。
+`--check` 仅比较安装代标识。实际更新在停机后校验候选代和实例策略，通过后保存快照并切换 `current`。候选未就绪时可回退到通过正式预检的 `last-good`。若候选已就绪，停机后可用先前固定的正式发布目录显式装回。正常换代共享实例数据根上的开机策略。
 
 ## 配置实例与 CLI
 
@@ -298,7 +240,7 @@ ghrah dev reset             # 清空 .dev（含产物），下次必然全量
 [dev]   运行日志  <安装域>/<实例>/.dev/dev.log
 ```
 
-浏览器默认自动打开，与 `start` 一致。可用 `--no-browser` 关闭。Subject 与前端子进程的 stdout/stderr（含 uvicorn 的就绪行与请求日志）和监督侧的 INFO 记录追加写入 `.dev/dev.log`。日志文件打不开时，子进程输出回到当前终端。日志跨会话追加，无自动轮转。`dev reset` 会连同构建产物一起删除日志。
+开发快环默认自动打开浏览器。可用 `--no-browser` 关闭。Subject 与前端子进程的 stdout/stderr（含 uvicorn 的就绪行与请求日志）和监督侧的 INFO 记录追加写入 `.dev/dev.log`。日志文件打不开时，子进程输出回到当前终端。日志跨会话追加，无自动轮转。`dev reset` 会连同构建产物一起删除日志。
 
 声明 `release = 1` 的源码按默认发行版确定参与开发构建的组件。各 Python wheel 单独计算指纹，只改某个 Python 包时重编并重装对应 wheel。发行成员、构建声明、依赖锁、解释器版本或 Web 源码变化时，重建交付物和隔离的开发环境。首次运行会完整构建 Python 和 Web 产物。
 

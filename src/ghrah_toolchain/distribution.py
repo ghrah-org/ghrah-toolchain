@@ -193,8 +193,22 @@ class Distribution:
 
     def _check_bootstrap(self) -> None:
         system = self.data["system"]
-        for role in ("init", "kernel"):
-            self._artifact(system[role], "package", "wheel", f"system.{role}")
+        self._artifact(system["kernel"], "package", "wheel", "system.kernel")
+        name = "ghrah-service-manager"
+        _reference(self.data["components"], name, f"{self.path}:components")
+        source = self.deliveries.get(name)
+        record = (
+            source[1] if source else self.components[name].data if name in self.components else None
+        )
+        if (
+            record is not None
+            and sum(
+                spec["kind"] == "package" and spec.get("format") == "wheel"
+                for spec in record["artifacts"].values()
+            )
+            != 1
+        ):
+            raise ManifestError(f"{self.path}:components.{name}: 须提供唯一引导 wheel")
         check_specifier(
             system.get("python_version", ">=3.15,<3.16"), f"{self.path}:system.python_version"
         )
@@ -507,14 +521,14 @@ class Distribution:
 
 
 def load_distribution(path: Path, *, root: Path | None = None) -> Distribution:
-    """读取发行版 Schema 2，并在不拉取 Git 依赖的条件下校验本地声明。"""
+    """读取发行版 Schema 3，并在不拉取 Git 依赖的条件下校验本地声明。"""
     path = path.expanduser().absolute()
     root = (root or source_root(path)).resolve()
     path = path.resolve()
     if not path.is_relative_to(root):
         raise ManifestError(f"{path}: 发行版清单路径越界")
     data = _load(path)
-    validate_toml(data, "distribution", path, 2)
+    validate_toml(data, "distribution", path, 3)
     components = {}
     graph = {}
     for name, source in data["components"].items():

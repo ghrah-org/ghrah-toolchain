@@ -83,7 +83,7 @@ def _validate(data: dict[str, Any], kind: str, path: Path, *, version: int = 1) 
     # 同包内引用（catalog → workspace#identity）经 registry 离线解析，不访问网络。
     registry = schema_registry() if kind == "catalog" else Registry()
     validator_type = Draft202012Validator
-    if version == {"component": 3, "service": 1, "distribution": 2}.get(kind):
+    if version == {"component": 3, "service": 1, "distribution": 3}.get(kind):
         validator_type = _TOML_VALIDATOR
         dependencies = ("toml-types-v1.json",)
         if kind == "component":

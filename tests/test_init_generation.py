@@ -13,6 +13,7 @@ from ghrah_toolchain.init_generation import (
     PLAN,
     _init_module,
     _rollback_unready,
+    require_formal_generation,
     verify_generation_plan,
 )
 from ghrah_toolchain.layout import BootToml, DistroLayout, DistroToml, snapshots_dir
@@ -21,40 +22,33 @@ from ghrah_toolchain.runtime_plan import _wheel
 from ghrah_toolchain.runtime_ref import repoint_current, repoint_last_good
 
 
-@pytest.mark.parametrize("module", ["ghrah_init", "ghrah_service_manager"])
-def test_init_wheel_selects_generation_module(tmp_path, module):
-    name = module.replace("_", "-")
-    wheel = tmp_path / f"{module}-0.1.0-py3-none-any.whl"
-    record = f"{module}-0.1.0.dist-info/entry_points.txt"
+def test_manager_wheel_uses_internal_module(tmp_path):
+    module = "ghrah_service_manager"
+    name = "ghrah-service-manager"
+    relative = f"components/{name}/{module}-0.1.0-py3-none-any.whl"
+    wheel = tmp_path / relative
+    wheel.parent.mkdir(parents=True)
     with ZipFile(wheel, "w") as archive:
         archive.writestr(f"{module}/__main__.py", "")
-        archive.writestr(record, f"[console_scripts]\nghrah-init = {module}.__main__:main\n")
-    _wheel(wheel, module, bootstrap=name, init_script=True)
-    plan = {"system": {"init": str(wheel)}, "wheels": {name: str(wheel)}}
-    assert _init_module(plan) == module
-
-    with ZipFile(wheel, "w") as archive:
-        archive.writestr(record, f"[console_scripts]\nghrah-init = {module}.__main__:main\n")
+    _wheel(wheel, module, bootstrap=name)
+    assert _init_module({"system": {"manager": relative}, "wheels": {name: relative}}) == module
+    with ZipFile(wheel, "w"):
+        pass
     with pytest.raises(BuildError, match="缺少可启动模块"):
-        _wheel(wheel, module, bootstrap=name, init_script=True)
-    with ZipFile(wheel, "w") as archive:
-        archive.writestr(f"{module}/__main__.py", "")
-        archive.writestr(record, "[console_scripts]\nother = unrelated:main\n")
-    with pytest.raises(BuildError, match="缺少 ghrah-init 启动入口"):
-        _wheel(wheel, module, bootstrap=name, init_script=True)
+        _wheel(wheel, module, bootstrap=name)
 
 
-def test_init_wheel_rejects_mismatched_or_mixed_locks():
-    current = "current/ghrah_service_manager-0.1.0-py3-none-any.whl"
+def test_manager_wheel_rejects_mismatched_or_mixed_locks():
+    current = "components/ghrah-service-manager/ghrah_service_manager-0.1.0-py3-none-any.whl"
     legacy = "legacy/ghrah_init-0.1.0-py3-none-any.whl"
-    plan = {"system": {"init": current}, "wheels": {"ghrah-service-manager": legacy}}
-    with pytest.raises(ToolchainError, match="未锁定到所选路径"):
+    plan = {"system": {"manager": current}, "wheels": {"ghrah-service-manager": legacy}}
+    with pytest.raises(ToolchainError, match="须唯一锁定"):
         _init_module(plan)
     plan["wheels"] = {"ghrah-service-manager": current, "ghrah-init": legacy}
-    with pytest.raises(ToolchainError, match="只能包含一个"):
+    with pytest.raises(ToolchainError, match="须唯一锁定"):
         _init_module(plan)
-    plan["system"]["init"] = "third_party-0.1.0-py3-none-any.whl"
-    with pytest.raises(ToolchainError, match="不支持的服务管理器 wheel"):
+    plan["system"]["manager"] = legacy
+    with pytest.raises(ToolchainError, match="须从 ghrah-service-manager"):
         _init_module(plan)
 
 
@@ -73,6 +67,12 @@ def _generation(layout, name):
     return target
 
 
+def test_prototype_install_generation_is_rejected(tmp_path):
+    generation = _generation(DistroLayout(tmp_path / "probe"), "prototype")
+    with pytest.raises(ToolchainError, match="无法读取运行描述"):
+        require_formal_generation(generation)
+
+
 def test_generation_detects_modified_plan_and_pins(tmp_path):
     target = _generation(DistroLayout(tmp_path / "probe"), "first")
     info = read_generation(target)
@@ -86,7 +86,7 @@ def test_generation_detects_modified_plan_and_pins(tmp_path):
         path.write_bytes(original)
 
 
-def test_rollback_restores_only_current_failed_candidate(tmp_path):
+def test_rollback_restores_only_current_failed_candidate(tmp_path, monkeypatch):
     layout = DistroLayout(tmp_path / "probe")
     old = _generation(layout, "old")
     candidate = _generation(layout, "candidate")
@@ -96,6 +96,9 @@ def test_rollback_restores_only_current_failed_candidate(tmp_path):
     boot = BootToml(default="probe/candidate")
     boot.save(tmp_path)
     target = BootTarget("probe", "candidate", candidate, layout, DistroToml())
+    monkeypatch.setattr("ghrah_toolchain.init_generation._plan", lambda _: {})
+    monkeypatch.setattr("ghrah_toolchain.init_generation._init_module", lambda _: "fixture")
+    monkeypatch.setattr("ghrah_toolchain.init_generation._preflight", lambda *args: None)
     _rollback_unready(target)
     assert layout.current.resolve() == old
     assert layout.last_good.resolve() == old

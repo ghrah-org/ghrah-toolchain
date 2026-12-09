@@ -25,8 +25,8 @@ from ghrah_toolchain.boot import (
     _busy_ports,
     boot_pid_path,
     resolve_boot_target,
+    restore_boot_snapshot,
     run_boot,
-    stop_boot_session,
 )
 from ghrah_toolchain.errors import RuntimeRefError, ToolchainError
 from ghrah_toolchain.layout import list_distros, resolve_distro_root
@@ -179,31 +179,34 @@ def _transition(
 
 
 def start_instance(
-    name: str, *, no_webui: bool = False, foreground: bool = False
+    name: str,
+    *,
+    foreground: bool = False,
+    version: str | None = None,
+    ref: str | None = None,
+    restore_snapshot: bool = False,
+    yes: bool = False,
 ) -> dict[str, Any] | int:
     """启动已安装具名实例；默认立即返回，监督者及输出脱离终端。"""
     root = resolve_distro_root(name)
     token = uuid.uuid4().hex
     with _locked(root):
-        from ghrah_toolchain.materialize import read_generation
+        from ghrah_toolchain.init_generation import require_formal_generation
 
-        target = resolve_boot_target(name, None)
-        info = read_generation(root / "current")
-        init_backend = bool(info and info.runtime_plan_sha256)
-        if init_backend and no_webui:
-            raise ToolchainError("新版发行版的前端由运行描述选择")
+        target = resolve_boot_target(name, version, ref=ref)
+        require_formal_generation(target.tree)
         previous = _read(root)
         if previous and previous["state"] in _ACTIVE and _process(previous) is not None:
+            if ref:
+                raise ToolchainError(f"[{name}] 恢复启动前须停止正在运行的实例")
             return instance_status(name)
-        if boot_pid_path(root).is_file():
-            try:
-                old_pid = int(boot_pid_path(root).read_text().strip())
-            except (ValueError, OSError) as exc:
-                raise ToolchainError(
-                    "旧版进程记录文件损坏，请先运行 ghrah self doctor 检查"
-                ) from exc
-            if _pid_alive(old_pid) is not False:
-                raise ToolchainError("实例仍通过旧版方式运行，请先停止后再启动")
+        assert_instance_stopped(root)
+        if ref:
+            from ghrah_toolchain.runtime_ref import repoint_current
+
+            if restore_snapshot:
+                restore_boot_snapshot(target, yes=yes)
+            repoint_current(root, target.version)
         logs = root / "logs"
         logs.mkdir(exist_ok=True)
         log_path = logs / f"{token}.log"
@@ -211,8 +214,6 @@ def start_instance(
             pid = os.getpid()
         else:
             command = [sys.executable, "-m", "ghrah_toolchain.supervisor", name, token]
-            if no_webui:
-                command.append("--no-webui")
             options: dict[str, Any] = {}
             if os.name == "nt":
                 # 用不可见的独立控制台替代 DETACHED_PROCESS：后者在 Win10+ 会为
@@ -251,11 +252,11 @@ def start_instance(
                 "created": created,
                 "state": "starting",
                 "generation": target.version,
-                **({"backend": "init"} if init_backend else {}),
+                "backend": "init",
             },
         )
     if foreground:
-        return serve_instance(name, token, no_webui=no_webui)
+        return serve_instance(name, token)
     return instance_status(name)
 
 
@@ -281,7 +282,7 @@ def _claim_record(root: Path, token: str, *, pid: int | None = None) -> dict[str
     return record
 
 
-def serve_instance(name: str, token: str, *, no_webui: bool = False) -> int:
+def serve_instance(name: str, token: str) -> int:
     """后台监督入口：将就绪、退出或失败写回该会话，并收束全部子进程。"""
     root = resolve_distro_root(name)
     with _locked(root):
@@ -317,11 +318,9 @@ def serve_instance(name: str, token: str, *, no_webui: bool = False) -> int:
             try:
                 return await run_boot(
                     target,
-                    no_webui=no_webui,
-                    no_browser=True,
                     on_ready=ready,
                     stop_event=stop,
-                    **({"on_init_details": init_ready} if record.get("backend") == "init" else {}),
+                    on_init_details=init_ready,
                 )
             finally:
                 watcher.cancel()
@@ -353,8 +352,7 @@ def stop_instance(name: str, *, timeout: float = 15.0) -> int:
         if record is None:
             if not boot_pid_path(root).is_file():
                 return 0
-            # 旧 pidfile 使用原有专用停止路径，不凭一个 PID 接管为新会话。
-            return stop_boot_session(name, timeout=timeout)
+            raise ToolchainError(f"[{name}] 只有原型进程记录，请使用该原型的工具链核对并停止旧实例")
         process = _process(record)
         if process is None:
             # “看不见进程”不等于“已停止”：不同 PID 命名空间或监督者

@@ -22,7 +22,7 @@ from ghrah_toolchain.build import _sha256_file
 from ghrah_toolchain.component import relative_path
 from ghrah_toolchain.component_build import verify_component_artifacts
 from ghrah_toolchain.errors import ToolchainError
-from ghrah_toolchain.init_artifact import locked_init
+from ghrah_toolchain.init_artifact import MANAGER_MODULE, validate_manager
 from ghrah_toolchain.layout import (
     BootToml,
     DistroLayout,
@@ -53,11 +53,6 @@ if TYPE_CHECKING:
 PLAN = "runtime-plan.json"
 PINS = "runtime-requirements.txt"
 logger = logging.getLogger(__name__)
-_PREFLIGHT = (
-    "from importlib import import_module; from pathlib import Path; import sys; "
-    "load = import_module(sys.argv[1] + '.runtime_plan').load_runtime_plan; "
-    "load(Path(sys.argv[2]), data_root=Path(sys.argv[3]), instance_root=Path(sys.argv[4]))"
-)
 
 
 def _file(root: Path, value: str) -> Path:
@@ -76,11 +71,11 @@ def _plan(root: Path) -> dict:
         if (
             plan["kind"] != "runtime-plan"
             or type(plan["schema"]) is not int
-            or plan["schema"] != 1
+            or plan["schema"] != 2
             or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", plan["source_commit"])
             or not re.fullmatch(r"3\.\d+\.\d+", plan["system"]["python"])
         ):
-            raise ValueError("需要版本化且具有固定源码和 Python 目标的运行描述")
+            raise ValueError("需要正式的 runtime-plan Schema 2，请重新构建发行版")
         return plan
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise ToolchainError(f"{path}: 无法读取运行描述: {exc}") from exc
@@ -114,10 +109,10 @@ def _wheels(root: Path, plan: dict) -> list[Path]:
 
 def _init_module(plan: dict) -> str:
     try:
-        _, module = locked_init(plan["system"]["init"], plan["wheels"])
+        validate_manager(plan["system"]["manager"], plan["wheels"])
     except (KeyError, TypeError, ValueError) as exc:
         raise ToolchainError(f"{PLAN}: 无法确定服务管理器入口: {exc}") from exc
-    return module
+    return MANAGER_MODULE
 
 
 def _environment(config: DistroToml) -> dict[str, str]:
@@ -154,11 +149,14 @@ def _preflight(root: Path, layout: DistroLayout, config: DistroToml, module: str
             [
                 str(interpreter),
                 "-I",
-                "-c",
-                _PREFLIGHT,
+                "-m",
                 module,
+                "--check",
+                "--runtime-plan",
                 str(root / PLAN),
-                str(resolve_data_root(layout, config)),
+                "--data-root",
+                str(_data_root(layout, config)),
+                "--instance-root",
                 str(layout.root),
             ],
             env=_environment(config),
@@ -180,6 +178,16 @@ def verify_generation_plan(root: Path, info: GenerationInfo) -> None:
         path = root / filename
         if not digest or path.is_symlink() or not path.is_file() or _sha256_file(path) != digest:
             raise ToolchainError(f"安装代 {root.name} 的 {filename} 摘要不一致")
+
+
+def require_formal_generation(root: Path) -> GenerationInfo:
+    """拒绝原型安装代，并在启动者修改实例记录前校验正式制品。"""
+    info = read_generation(root)
+    if info is None or not info.runtime_plan_sha256:
+        raise ToolchainError("安装代缺少正式运行描述，请重新构建发行版并用新实例名安装")
+    verify_generation_plan(root, info)
+    _init_module(_plan(root))
+    return info
 
 
 def _configure(layout: DistroLayout) -> None:
@@ -282,9 +290,7 @@ def install_release(
         if update and old is None:
             raise ToolchainError("请先安装该具名实例")
         if old is not None:
-            info = read_generation(old.path)
-            if info is None or not info.runtime_plan_sha256:
-                raise ToolchainError("当前实例使用旧版安装契约，请选择新的实例名")
+            require_formal_generation(old.path)
         if check:
             return {
                 "name": layout.root.name,
@@ -348,7 +354,13 @@ def _rollback_unready(target: BootTarget) -> None:
         info = read_generation(previous)
         if info is None or not info.runtime_plan_sha256:
             return
-        verify_generation_plan(previous, info)
+        try:
+            verify_generation_plan(previous, info)
+            _init_module(_plan(previous))
+            _preflight(previous, layout, target.distro_toml, MANAGER_MODULE)
+        except ToolchainError as exc:
+            logger.warning("上一安装代不能作为回退目标：%s", exc)
+            return
         repoint_current(layout.root, previous.name)
         with _locked(layout.root.parent):
             boot = BootToml.load(layout.root.parent)
@@ -388,7 +400,12 @@ async def run_init_generation(
     terminal = None
     process = None
     watchers = set()
-    for signum in (signal.SIGTERM, signal.SIGINT):
+    signals = (
+        signal.SIGTERM,
+        signal.SIGINT,
+        *([signal.SIGHUP] if hasattr(signal, "SIGHUP") else []),
+    )
+    for signum in signals:
         loop.add_signal_handler(signum, stop.set)
     try:
         verify_generation_plan(target.tree, info)
@@ -456,7 +473,10 @@ async def run_init_generation(
                     raise ToolchainError("Init 生命周期回执必须是对象")
                 if event.get("event") == "ready" and not ready and not draining:
                     ready = True
-                    _update_last_good(target)
+                    try:
+                        _update_last_good(target)
+                    except OSError:
+                        logger.warning("无法记录成功安装代", exc_info=True)
                     if on_details is not None:
                         on_details({**event, "control_socket": str(socket)})
                     if on_ready is not None:
@@ -487,5 +507,5 @@ async def run_init_generation(
         await asyncio.gather(*watchers, return_exceptions=True)
         if process is not None:
             await _finish(process)
-        for signum in (signal.SIGTERM, signal.SIGINT):
+        for signum in signals:
             loop.remove_signal_handler(signum)

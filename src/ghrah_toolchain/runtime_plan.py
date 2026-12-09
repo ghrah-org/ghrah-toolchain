@@ -15,7 +15,7 @@ from packaging.version import Version
 
 from ghrah_toolchain.distribution import Distribution
 from ghrah_toolchain.errors import BuildError
-from ghrah_toolchain.init_artifact import locked_init
+from ghrah_toolchain.init_artifact import MANAGER, MANAGER_MODULE, validate_manager
 from ghrah_toolchain.manifest import _load
 from ghrah_toolchain.native_artifact import host_target
 
@@ -25,9 +25,7 @@ def _artifact(distribution: Distribution, component: str, artifact: str) -> Path
     return directory / record["artifacts"][artifact]["path"]
 
 
-def _wheel(
-    path: Path, module: str, *, bootstrap: str | None = None, init_script: bool = False
-) -> None:
+def _wheel(path: Path, module: str, *, bootstrap: str | None = None) -> None:
     name, _, _, tags = parse_wheel_filename(path.name)
     if bootstrap is not None and name != bootstrap:
         raise BuildError(f"{path.name}: 引导制品需要 {bootstrap} wheel")
@@ -35,19 +33,8 @@ def _wheel(
         raise BuildError(f"{path.name}: wheel 与当前构建目标的 Python/ABI 不兼容")
     base = module.replace(".", "/")
     with ZipFile(path) as wheel:
-        files = set(wheel.namelist())
-        if not files.intersection({f"{base}.py", f"{base}/__main__.py"}):
+        if not set(wheel.namelist()).intersection({f"{base}.py", f"{base}/__main__.py"}):
             raise BuildError(f"{path.name}: 缺少可启动模块 {module}")
-        if init_script:
-            entry_points = next(
-                (f for f in files if f.endswith(".dist-info/entry_points.txt")), None
-            )
-            if entry_points is None or not any(
-                line.partition("=")[0].strip() == "ghrah-init"
-                and line.partition("=")[2].strip() == f"{module}.__main__:main"
-                for line in wheel.read(entry_points).decode().splitlines()
-            ):
-                raise BuildError(f"{path.name}: 缺少 ghrah-init 启动入口")
 
 
 def _check_config_schema(path: Path) -> None:
@@ -167,10 +154,12 @@ def assemble_runtime_plan(
     if Version(python) not in SpecifierSet(system.get("python_version", ">=3.15,<3.16")):
         raise BuildError(f"system.python_version: 当前构建目标 Python {python} 不符合声明")
     system["python"] = python
-    for role in ("init", "kernel"):
-        reference = system[role]
-        path = _artifact(distribution, reference["component"], reference["artifact"])
-        system[role] = path.relative_to(root).as_posix()
+    reference = system["kernel"]
+    system["kernel"] = (
+        _artifact(distribution, reference["component"], reference["artifact"])
+        .relative_to(root)
+        .as_posix()
+    )
     selected_wheels = {}
     for component, (directory, record) in distribution.deliveries.items():
         for artifact in record["artifacts"].values():
@@ -184,14 +173,15 @@ def assemble_runtime_plan(
                 )
             selected_wheels[wheel] = path.relative_to(root).as_posix()
     try:
-        name, module = locked_init(system["init"], selected_wheels)
-    except ValueError as exc:
-        raise BuildError(str(exc)) from exc
-    _wheel(root / system["init"], module, bootstrap=name, init_script=True)
+        system["manager"] = selected_wheels[MANAGER]
+        validate_manager(system["manager"], selected_wheels)
+    except (KeyError, ValueError) as exc:
+        raise BuildError(f"无法选择正式服务管理器引导制品：{exc}") from exc
+    _wheel(root / system["manager"], MANAGER_MODULE, bootstrap=MANAGER)
     _wheel(root / system["kernel"], "ghrah_kernel", bootstrap="ghrah-kernel")
     return {
         "kind": "runtime-plan",
-        "schema": 1,
+        "schema": 2,
         "id": data["id"],
         "version": data["version"],
         "source_commit": commit,

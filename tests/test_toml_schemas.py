@@ -23,11 +23,6 @@ kind = "package"
 format = "wheel"
 path = "wheels/ghrah_kernel-*.whl"
 
-[artifacts.init]
-kind = "package"
-format = "wheel"
-path = "wheels/ghrah_init-*.whl"
-
 [artifacts.names]
 kind = "assets"
 format = "ghrah-service"
@@ -82,11 +77,11 @@ mount_setting = "/model_directory"
 
 DISTRIBUTION = """
 kind = "distribution"
-schema = 2
+schema = 3
 id = "demo"
 version = "0.3.0"
 components.demo.manifest = "component.toml"
-system.init = { component = "demo", artifact = "init" }
+components.ghrah-service-manager.manifest = "service-manager.toml"
 system.kernel = { component = "demo", artifact = "kernel" }
 system.names = "name-service"
 boot.enabled = ["name-service", "client"]
@@ -109,6 +104,11 @@ def edition(tmp_path):
     (tmp_path / "services").mkdir()
     for filename, content in {
         "component.toml": COMPONENT,
+        "service-manager.toml": (
+            'kind = "component"\nschema = 3\nid = "ghrah-service-manager"\n'
+            'version = "0.3.0"\n[artifacts.wheel]\nkind = "package"\n'
+            'format = "wheel"\npath = "wheels/ghrah_service_manager-*.whl"\n'
+        ),
         "services/names.toml": NAMES,
         "services/catalog.toml": CATALOG,
         "services/client.toml": CLIENT,
@@ -119,7 +119,7 @@ def edition(tmp_path):
 
 
 def test_packaged_schemas_and_offline_entry_points(edition, capsys, monkeypatch):
-    for name in ("component-v3", "service-v1", "distribution-v2"):
+    for name in ("component-v3", "service-v1", "distribution-v3"):
         resource = files("ghrah_toolchain").joinpath("schemas", f"{name}.json")
         Draft202012Validator.check_schema(json.loads(resource.read_text()))
 
@@ -130,7 +130,7 @@ def test_packaged_schemas_and_offline_entry_points(edition, capsys, monkeypatch)
     for name, flag, version, kind in (
         ("component.toml", "--component-manifest", 3, "component"),
         ("services/client.toml", "--service-manifest", 1, "service"),
-        ("distribution.toml", "--distribution-manifest", 2, "distribution"),
+        ("distribution.toml", "--distribution-manifest", 3, "distribution"),
     ):
         assert main(["metadata", flag, str(edition / name)]) == 0
         metadata = json.loads(capsys.readouterr().out)
