@@ -128,10 +128,12 @@ def _run(
     *,
     cwd: Path | None = None,
     check: bool = True,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     cp = subprocess.run(
         [str(c) for c in cmd],
         cwd=str(cwd) if cwd is not None else None,
+        env=env,
         capture_output=True,
         text=True,
         # 子进程（pnpm/uv）输出 UTF-8；中文 Windows 缺省 GBK 解码会崩读线程

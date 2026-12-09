@@ -70,7 +70,23 @@ ghrah check --manifest-path /path/to/ghrah-monorepo/ghrah.toml --json
 
 解析器支持 TOML 1.1，向上发现工作区，校验字段、组件原生身份、受控路径、构建依赖、入口、实例、接口导入导出与局部命名空间引用。schema 资源随 wheel 分发，校验不访问远程 schema，也不执行组件代码。
 
-当前组件来源仅支持本地 path。metadata 是静态视图：不会启动组件、创建 Agent 授权或证明外部服务已经可用。构建／安装链目前继续使用已有产物流程，尚未改为由 ghrah.toml 驱动。
+旧工作区清单的组件来源支持本地 path。整版构建继续使用 `ghrah build --distro <id>`，包括原有工作区清单和发布目录。
+
+新版清单可通过文件类型显式校验。以下三个参数与 `--manifest-path` 互斥，也可用于 `ghrah metadata`。
+
+```sh
+ghrah check --component-manifest ./component.toml
+ghrah check --service-manifest ./services/names.toml
+ghrah check --distribution-manifest ./distribution.toml --json
+```
+
+组件使用 Schema 3，服务使用 Schema 1，发行版使用 Schema 2。发行版校验读取本地组件和随源码交付的服务定义。远端固定提交和构建生成的服务定义会在 `metadata` 中列为待解析引用。新版发行版入口当前用于 `check` 和 `metadata`。
+
+独立组件可从固定提交构建，支持组件 Schema 2 原型和新版 Schema 3。构建成功后发布带摘要的制品目录。 [组件清单与构建](docs/component-manifest.md)
+
+```sh
+ghrah build --repo . --ref commit:HEAD --component-manifest component.toml --out ./dist/component
+```
 
 ## 安装、启动和管理发行版实例
 

@@ -12,7 +12,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, validators
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 from referencing import Registry, Resource
@@ -21,6 +21,12 @@ from referencing.jsonschema import DRAFT202012
 from ghrah_toolchain.errors import ToolchainError
 
 _MAX_BYTES = 1024 * 1024
+_TOML_VALIDATOR = validators.extend(
+    Draft202012Validator,
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
+        "integer", lambda _checker, value: type(value) is int
+    ),
+)
 
 
 class ManifestError(ToolchainError):
@@ -71,20 +77,38 @@ def schema_registry() -> Registry:
     )
 
 
-def _validate(data: dict[str, Any], kind: str, path: Path) -> None:
-    resource = files("ghrah_toolchain").joinpath("schemas", f"{kind}-v1.json")
+def _validate(data: dict[str, Any], kind: str, path: Path, *, version: int = 1) -> None:
+    resource = files("ghrah_toolchain").joinpath("schemas", f"{kind}-v{version}.json")
     schema = json.loads(resource.read_text(encoding="utf-8"))
     # 同包内引用（catalog → workspace#identity）经 registry 离线解析，不访问网络。
-    validator = (
-        Draft202012Validator(schema, registry=schema_registry())
-        if kind == "catalog"
-        else Draft202012Validator(schema)
-    )
+    registry = schema_registry() if kind == "catalog" else Registry()
+    validator_type = Draft202012Validator
+    if version == {"component": 3, "service": 1, "distribution": 2}.get(kind):
+        validator_type = _TOML_VALIDATOR
+        dependencies = ("toml-types-v1.json",)
+        if kind == "component":
+            dependencies += ("component-v2.json",)
+        for name in dependencies:
+            local = json.loads(files("ghrah_toolchain").joinpath("schemas", name).read_text())
+            registry = registry.with_resource(
+                f"https://schemas.ghrah.invalid/{name}", Resource.from_contents(local)
+            )
+    validator = validator_type(schema, registry=registry)
     errors = sorted(validator.iter_errors(data), key=lambda e: str(e.path))
     if errors:
         error = errors[0]
         field = ".".join(str(part) for part in error.absolute_path) or "<root>"
         raise ManifestError(f"{path}:{field}: {error.message}")
+
+
+def validate_toml(data: dict[str, Any], kind: str, path: Path, version: int) -> None:
+    """离线核对显式选中的新 TOML 契约。"""
+    if data.get("kind") != kind:
+        raise ManifestError(f"{path}:kind: 需要 {kind!r}，实际为 {data.get('kind')!r}")
+    actual = data.get("schema")
+    if type(actual) is not int or actual != version:
+        raise ManifestError(f"{path}:schema: 需要整数 {version}，实际为 {actual!r}")
+    _validate(data, kind, path, version=version)
 
 
 def _reference(mapping: dict, key: str, label: str) -> Any:

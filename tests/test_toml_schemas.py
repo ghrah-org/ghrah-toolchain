@@ -1,0 +1,323 @@
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+from importlib.resources import files
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from ghrah_toolchain.cli import main
+from ghrah_toolchain.component import load_component
+from ghrah_toolchain.distribution import load_distribution
+from ghrah_toolchain.manifest import ManifestError
+from ghrah_toolchain.service import load_service
+
+COMPONENT = """
+kind = "component"
+schema = 3
+id = "demo"
+version = "0.3.0-alpha.0"
+
+[artifacts.kernel]
+kind = "package"
+format = "wheel"
+path = "wheels/ghrah_kernel-*.whl"
+
+[artifacts.init]
+kind = "package"
+format = "wheel"
+path = "wheels/ghrah_init-*.whl"
+
+[artifacts.names]
+kind = "assets"
+format = "ghrah-service"
+path = "services/names.toml"
+
+[artifacts.catalog]
+kind = "assets"
+format = "ghrah-service"
+path = "services/catalog.toml"
+
+[artifacts.client]
+kind = "assets"
+format = "ghrah-service"
+path = "services/client.toml"
+"""
+
+NAMES = """
+kind = "service"
+schema = 1
+id = "names"
+provider = "namespace"
+service_kind = "namespace"
+entry = { type = "python-module", artifact = "kernel", module = "ghrah_kernel.integration.entry" }
+schemes.ns = { contract = "ghrah.namespace/v1", actions = ["bind", "unbind", "inspect"] }
+"""
+
+CATALOG = """
+kind = "service"
+schema = 1
+id = "catalog"
+provider = "catalog"
+service_kind = "agentconf"
+entry = { type = "python-module", artifact = "kernel", module = "catalog" }
+schemes.directory = { contract = "demo.catalog/v1", actions = ["list_models", "write_model"] }
+exports.models = { scheme = "directory", actions = ["list_models"] }
+"""
+
+CLIENT = """
+kind = "service"
+schema = 1
+id = "client"
+provider = "client"
+service_kind = "client"
+entry = { type = "python-module", artifact = "kernel", module = "client" }
+schemes.lifecycle = { contract = "ghrah.service-lifecycle/v1", actions = ["ready"] }
+
+[imports.models]
+contract = "demo.catalog/v1"
+actions = ["list_models"]
+mount_setting = "/model_directory"
+"""
+
+DISTRIBUTION = """
+kind = "distribution"
+schema = 2
+id = "demo"
+version = "0.3.0"
+components.demo.manifest = "component.toml"
+system.init = { component = "demo", artifact = "init" }
+system.kernel = { component = "demo", artifact = "kernel" }
+system.names = "name-service"
+boot.enabled = ["name-service", "client"]
+services.name-service = { component = "demo", definition = "names" }
+
+[services.catalog]
+component = "demo"
+definition = "catalog"
+bindings.directory = { scheme = "directory", path = "/scheme/catalog/default" }
+
+[services.client]
+component = "demo"
+definition = "client"
+imports.models = { service = "catalog", binding = "directory", export = "models" }
+"""
+
+
+@pytest.fixture
+def edition(tmp_path):
+    (tmp_path / "services").mkdir()
+    for filename, content in {
+        "component.toml": COMPONENT,
+        "services/names.toml": NAMES,
+        "services/catalog.toml": CATALOG,
+        "services/client.toml": CLIENT,
+        "distribution.toml": DISTRIBUTION,
+    }.items():
+        (tmp_path / filename).write_text(content, encoding="utf-8")
+    return tmp_path
+
+
+def test_packaged_schemas_and_offline_entry_points(edition, capsys, monkeypatch):
+    for name in ("component-v3", "service-v1", "distribution-v2"):
+        resource = files("ghrah_toolchain").joinpath("schemas", f"{name}.json")
+        Draft202012Validator.check_schema(json.loads(resource.read_text()))
+
+    def no_exec(*_args, **_kwargs):
+        pytest.fail("离线校验不应执行构建或获取 Git 来源")
+
+    monkeypatch.setattr("subprocess.run", no_exec)
+    for name, flag, version, kind in (
+        ("component.toml", "--component-manifest", 3, "component"),
+        ("services/client.toml", "--service-manifest", 1, "service"),
+        ("distribution.toml", "--distribution-manifest", 2, "distribution"),
+    ):
+        assert main(["metadata", flag, str(edition / name)]) == 0
+        metadata = json.loads(capsys.readouterr().out)
+        assert metadata["scope"] == kind
+        assert metadata["data"]["schema"] == version
+    assert metadata["data"]["unresolved_service_definitions"] == []
+
+
+@pytest.mark.parametrize(
+    ("filename", "old", "new", "error"),
+    [
+        ("component.toml", 'version = "0.3.0-alpha.0"', 'version = "0.3.0a0"', r":version:"),
+        ("component.toml", 'kind = "component"', 'kind = "service"', r":kind:"),
+        ("component.toml", "schema = 3", "schema = 3.0", r":schema:"),
+        (
+            "services/client.toml",
+            'service_kind = "client"',
+            'service_kind = "client"\nunknown = 1',
+            "unknown",
+        ),
+        (
+            "services/client.toml",
+            'module = "client"',
+            'module = "client", args = ["debug"]',
+            "entry",
+        ),
+        ("services/names.toml", "schemes.ns", "schemes.other", "system.names"),
+        (
+            "services/names.toml",
+            'actions = ["bind", "unbind", "inspect"] }',
+            'actions = ["bind", "unbind", "inspect"] }\n[restart]\npolicy = "on-failure"',
+            "system.names",
+        ),
+        (
+            "services/client.toml",
+            'mount_setting = "/model_directory"',
+            'mount_setting = "/model_directory"\n[lifecycle]\nstart_timeout_ms = 30.0',
+            "lifecycle.start_timeout_ms",
+        ),
+        (
+            "services/names.toml",
+            'service_kind = "namespace"',
+            'service_kind = "ordinary"',
+            "system.names",
+        ),
+        (
+            "services/catalog.toml",
+            'actions = ["list_models"]',
+            'actions = ["missing"]',
+            "exports.models.actions",
+        ),
+        (
+            "services/client.toml",
+            'actions = ["list_models"]',
+            'actions = ["write_model"]',
+            "imports.models",
+        ),
+        ("distribution.toml", '["name-service", "client"]', '["client"]', "system.names"),
+        (
+            "distribution.toml",
+            'path = "/scheme/catalog/default"',
+            'path = "/scheme/../default"',
+            "path",
+        ),
+        ("distribution.toml", 'export = "models"', 'export = "missing"', "imports.models"),
+        ("distribution.toml", 'component.toml"', '../component.toml"', "路径越界"),
+    ],
+)
+def test_invalid_local_declarations(edition, filename, old, new, error):
+    path = edition / filename
+    content = path.read_text()
+    assert old in content
+    path.write_text(content.replace(old, new, 1))
+    with pytest.raises(ManifestError, match=error):
+        load_distribution(edition / "distribution.toml")
+
+
+def test_cross_scheme_grant_requires_explicit_exception(edition):
+    catalog = edition / "services/catalog.toml"
+    content = CATALOG.replace(
+        "exports.models",
+        'schemes.alternate = { contract = "demo.alternate/v1", actions = ["list_models"] }\n'
+        "exports.models",
+    )
+    catalog.write_text(content)
+    path = edition / "distribution.toml"
+    with pytest.raises(ManifestError, match="还会授予 Scheme alternate"):
+        load_distribution(path)
+    path.write_text(
+        DISTRIBUTION
+        + """
+[[access]]
+subject = "client"
+resource = "catalog"
+actions = ["list_models"]
+reason = "两种资源遵循同一许可"
+"""
+    )
+    load_distribution(path)
+
+
+def test_component_rejects_a_source_artifact_outside_its_root(edition, tmp_path):
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.toml"
+    outside.write_text(NAMES)
+    link = edition / "services/names.toml"
+    link.unlink()
+    link.symlink_to(outside)
+    with pytest.raises(ManifestError, match=r"artifacts.names.path.*路径越界"):
+        load_component(edition / "component.toml")
+
+
+def test_hard_dependency_projects_separately_from_import(edition):
+    source = edition / "services/client.toml"
+    source.write_text(CLIENT + '\n[dependencies.models]\ncomponent = "demo"\n')
+    path = edition / "distribution.toml"
+    path.write_text(DISTRIBUTION + '\ndependencies.models = "catalog"\n')
+    with pytest.raises(ManifestError, match="boot.enabled.*catalog"):
+        load_distribution(path)
+    path.write_text(
+        path.read_text().replace('"name-service", "client"', '"name-service", "client", "catalog"')
+    )
+    load_distribution(path)
+
+
+def test_static_check_marks_pinned_external_sources_as_pending(edition, monkeypatch):
+    def no_fetch(*_args, **_kwargs):
+        pytest.fail("静态校验不应拉取 Git")
+
+    monkeypatch.setattr("subprocess.run", no_fetch)
+    path = edition / "distribution.toml"
+    path.write_text(
+        DISTRIBUTION.replace(
+            'components.demo.manifest = "component.toml"',
+            'components.demo = { manifest = "component.toml", git = { '
+            f'url = "https://example.invalid/repo", commit = "{"1" * 40}" }} }}',
+        )
+    )
+    metadata = load_distribution(path).metadata()
+    assert metadata["unresolved_components"] == ["demo"]
+    assert metadata["unresolved_service_definitions"] == ["catalog", "client", "name-service"]
+
+
+def test_projection_cannot_overwrite_an_import_or_use_system_keys(edition):
+    path = edition / "distribution.toml"
+    projection = """
+[projections.client.model]
+to = "/model_directory/nested"
+kind = "artifact"
+component = "demo"
+artifact = "kernel"
+"""
+    path.write_text(DISTRIBUTION + projection)
+    with pytest.raises(ManifestError, match="重叠"):
+        load_distribution(path)
+    path.write_text(DISTRIBUTION + projection.replace("/model_directory/nested", "/identities"))
+    with pytest.raises(ManifestError, match="保留字段 identities"):
+        load_distribution(path)
+
+
+def test_service_rejects_kernel_supplied_command_arguments(edition):
+    path = edition / "services/client.toml"
+    path.write_text(
+        CLIENT.replace(
+            'type = "python-module", artifact = "kernel", module = "client"',
+            'type = "node-script", artifact = "kernel", args = ["--provider-fd=7"]',
+        )
+    )
+    with pytest.raises(ManifestError, match="Kernel 注入"):
+        load_service(path)
+
+
+def test_component_checks_task_origin_and_cycles(edition):
+    path = edition / "component.toml"
+    path.write_text(
+        COMPONENT
+        + """
+[tasks.a]
+phase = "build"
+backend = "command"
+argv = ["true"]
+depends_on = ["b"]
+[tasks.b]
+phase = "build"
+backend = "command"
+argv = ["true"]
+depends_on = ["a"]
+"""
+    )
+    with pytest.raises(ManifestError, match="依赖成环"):
+        load_component(path)

@@ -363,6 +363,15 @@ def _cmd_build(args: argparse.Namespace) -> int:
         raise ToolchainError(f"源码仓库路径不存在: {repo}")
     source = RefSource.parse(args.ref)
     commit = RuntimeRefManager()._resolve_candidate(source, fetch=False, repo=repo)  # noqa: SLF001
+    if args.component_manifest is not None:
+        from ghrah_toolchain.component_build import build_component
+
+        if not args.out or args.no_verify:
+            raise ToolchainError("组件构建需要 --out，并且必须验证产物")
+        out_dir = Path(args.out).expanduser()
+        record = build_component(repo, commit, args.component_manifest, out_dir)
+        print(f"组件构建完成: {record['id']} {record['version']} → {out_dir}")
+        return 0
     out_dir = Path(args.out).expanduser() if args.out else repo / "dist" / "toolchain" / commit[:7]
     result = build_artifacts(repo, commit, out_dir=out_dir, distro=args.distro)
     print(f"构建完成: {result.out_dir}")
@@ -626,28 +635,57 @@ def _cmd_self_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_manifest(args: argparse.Namespace) -> int:
-    from ghrah_toolchain.manifest import load_manifest
-    from ghrah_toolchain.release import plan_release
+def _manifest_scope(args: argparse.Namespace) -> str:
+    for scope in ("component", "service", "distribution"):
+        if getattr(args, f"{scope}_manifest") is not None:
+            return scope
+    return "workspace"
 
-    manifest = load_manifest(args.manifest_path)
-    for name, declaration in manifest.data["distro"].items():
-        if "release" in declaration:
-            plan_release(manifest, name)
+
+def _cmd_manifest(args: argparse.Namespace) -> int:
+    scope = _manifest_scope(args)
+    if scope == "component":
+        from ghrah_toolchain.component import load_component
+
+        path = args.component_manifest.expanduser().resolve()
+        data = load_component(args.component_manifest).metadata()
+    elif scope == "service":
+        from ghrah_toolchain.service import load_service
+
+        path = args.service_manifest.expanduser().resolve()
+        data = load_service(path)
+    elif scope == "distribution":
+        from ghrah_toolchain.distribution import load_distribution
+
+        manifest = load_distribution(args.distribution_manifest)
+        path, data = manifest.path, manifest.metadata()
+    else:
+        from ghrah_toolchain.manifest import load_manifest
+        from ghrah_toolchain.release import plan_release
+
+        manifest = load_manifest(args.manifest_path)
+        for name, declaration in manifest.data["distro"].items():
+            if "release" in declaration:
+                plan_release(manifest, name)
+        path, data = manifest.path, manifest.metadata()
     if args.json or args.command == "metadata":
         print(
             json.dumps(
                 {
                     "schema": 1,
-                    "scope": "workspace",
-                    "data": manifest.metadata(),
+                    "scope": scope,
+                    "data": data,
                     "diagnostics": [],
                 },
                 ensure_ascii=False,
             )
         )
     else:
-        print(f"配置文件检查通过: {manifest.path}")
+        print(f"配置文件检查通过: {path}")
+        if scope == "distribution":
+            pending = data["unresolved_components"] + data["unresolved_service_definitions"]
+            if pending:
+                print(f"待核对交付物的引用: {', '.join(sorted(set(pending)))}")
         print("本次仅检查配置，未启动组件或设置组件连接，也未授予 Agent 权限。")
     return 0
 
@@ -728,10 +766,12 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
 
     for command in ("check", "metadata"):
-        manifest = subparsers.add_parser(
-            command, help="检查或查看 ghrah.toml 中的组件配置（无需联网）"
-        )
-        manifest.add_argument("--manifest-path", type=Path)
+        manifest = subparsers.add_parser(command, help="离线检查或查看清单")
+        source = manifest.add_mutually_exclusive_group()
+        source.add_argument("--manifest-path", type=Path, help="工作区 ghrah.toml")
+        source.add_argument("--component-manifest", type=Path, help="组件清单 Schema 2 或 3")
+        source.add_argument("--service-manifest", type=Path, help="独立服务定义 Schema 1")
+        source.add_argument("--distribution-manifest", type=Path, help="发行版源清单 Schema 2")
         manifest.add_argument("--json", action="store_true")
         manifest.set_defaults(func=_cmd_manifest)
 
@@ -775,10 +815,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="跳过构建后的检查（默认检查 Python 包能否导入、启动程序是否存在）",
     )
-    build.add_argument(
+    build_source = build.add_mutually_exclusive_group()
+    build_source.add_argument(
         "--distro",
         help="发行版名（不是实例名；省略时使用 ghrah.toml 的 workspace.default_distro）",
     )
+    build_source.add_argument("--component-manifest", help="所选提交中相对仓根的组件 TOML")
     build.set_defaults(func=_cmd_build)
 
     dev = subparsers.add_parser("dev", help="构建本地代码并启动开发服务")
@@ -834,7 +876,7 @@ def main(argv: list[str] | None = None) -> int:
                     {
                         "schema": 1,
                         "scope": (
-                            "workspace"
+                            _manifest_scope(args)
                             if args.command in {"check", "metadata"}
                             else "toolchain"
                             if args.command == "self"

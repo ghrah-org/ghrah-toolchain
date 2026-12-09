@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.ghrah.invalid/component-v3.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "kind": {"const": "component"},
+    "schema": {"type": "integer", "const": 3},
+    "id": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+    "version": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/version"},
+    "description": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"},
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"depends_on": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/ids"}}
+    },
+    "tasks": {
+      "type": "object",
+      "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+      "additionalProperties": {
+        "allOf": [
+          {"$ref": "https://schemas.ghrah.invalid/component-v2.json#/$defs/task"},
+          {
+            "properties": {
+              "depends_on": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/ids"},
+              "argv": {
+                "prefixItems": [{"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"}]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": {"enum": ["package", "executable", "library", "assets"]},
+          "path": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"},
+          "format": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+          "task": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+          "destination": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"},
+          "target": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*$"},
+          "abi": {"enum": ["gnu", "musl", "static"]}
+        },
+        "required": ["kind", "path"],
+        "allOf": [
+          {
+            "if": {"required": ["kind"], "properties": {"kind": {"const": "package"}}},
+            "then": {"required": ["format"]}
+          },
+          {
+            "if": {"required": ["kind"], "properties": {"kind": {"enum": ["executable", "library"]}}},
+            "then": {
+              "required": ["target"],
+              "if": {
+                "required": ["target"],
+                "properties": {"target": {"type": "string", "pattern": "^linux-"}}
+              },
+              "then": {"required": ["abi"]}
+            },
+            "else": {"not": {"required": ["abi"]}}
+          }
+        ]
+      },
+      "minProperties": 1
+    }
+  },
+  "required": ["kind", "schema", "id", "version", "artifacts"]
+}

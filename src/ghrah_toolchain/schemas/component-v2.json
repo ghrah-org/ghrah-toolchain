@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "version", "artifacts"],
+  "properties": {
+    "schema": { "type": "integer", "const": 2 },
+    "id": { "$ref": "#/$defs/id" },
+    "version": { "$ref": "#/$defs/text" },
+    "tasks": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/task" }
+    },
+    "artifacts": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/artifact" }
+    },
+    "providers": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "$ref": "#/$defs/provider" }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "text": { "type": "string", "minLength": 1, "pattern": "^[^\\u0000]+$" },
+    "strings": { "type": "array", "items": { "$ref": "#/$defs/text" }, "uniqueItems": true },
+    "args": { "type": "array", "items": { "type": "string", "pattern": "^[^\\u0000]*$" } },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phase", "backend"],
+      "properties": {
+        "phase": { "enum": ["prepare", "build", "check"] },
+        "backend": { "enum": ["uv", "pnpm", "command"] },
+        "cwd": { "$ref": "#/$defs/text" },
+        "member": { "$ref": "#/$defs/text" },
+        "script": { "$ref": "#/$defs/text" },
+        "argv": { "$ref": "#/$defs/args", "minItems": 1 },
+        "depends_on": { "$ref": "#/$defs/strings" },
+        "tools": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$" },
+          "additionalProperties": { "type": "string" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "backend": { "const": "command" } } },
+          "then": {
+            "required": ["argv"],
+            "not": { "anyOf": [{ "required": ["member"] }, { "required": ["script"] }] }
+          },
+          "else": { "not": { "required": ["argv"] } }
+        },
+        {
+          "if": { "properties": { "backend": { "const": "uv" } } },
+          "then": {
+            "properties": { "phase": { "enum": ["prepare", "build"] } },
+            "not": { "required": ["script"] }
+          }
+        },
+        {
+          "if": {
+            "properties": { "backend": { "enum": ["uv", "pnpm"] }, "phase": { "const": "prepare" } }
+          },
+          "then": {
+            "not": { "anyOf": [{ "required": ["member"] }, { "required": ["script"] }] }
+          }
+        },
+        {
+          "if": {
+            "properties": { "backend": { "enum": ["uv", "pnpm"] }, "phase": { "enum": ["build", "check"] } }
+          },
+          "then": { "required": ["member"] }
+        }
+      ]
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "path"],
+      "properties": {
+        "kind": { "enum": ["package", "library", "executable", "assets"] },
+        "format": { "$ref": "#/$defs/id" },
+        "path": { "$ref": "#/$defs/text" },
+        "destination": { "$ref": "#/$defs/text" },
+        "task": { "$ref": "#/$defs/id" },
+        "target": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" }
+      },
+      "if": { "properties": { "kind": { "const": "package" } } },
+      "then": { "required": ["format"] }
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "kind", "entry", "schemes"],
+      "properties": {
+        "provider": { "$ref": "#/$defs/id" },
+        "kind": { "$ref": "#/$defs/id" },
+        "config": { "$ref": "#/$defs/id" },
+        "requires_ready": { "$ref": "#/$defs/strings" },
+        "entry": {
+          "type": "object",
+          "required": ["artifact"],
+          "additionalProperties": false,
+          "properties": {
+            "artifact": { "$ref": "#/$defs/id" },
+            "module": { "type": "string", "pattern": "^[a-zA-Z_]\\w*(\\.[a-zA-Z_]\\w*)*$" },
+            "args": { "$ref": "#/$defs/args" }
+          },
+          "not": { "required": ["module", "args"] }
+        },
+        "schemes": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "$ref": "#/$defs/id" },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["contract", "actions"],
+            "additionalProperties": false,
+            "properties": {
+              "contract": { "$ref": "#/$defs/text" },
+              "actions": { "$ref": "#/$defs/strings", "minItems": 1 }
+            }
+          }
+        },
+        "bindings": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/id" },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["path", "scheme", "scope", "namespace"],
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string", "pattern": "^/" },
+              "scheme": { "$ref": "#/$defs/id" },
+              "scope": { "const": "system" },
+              "namespace": { "const": "system" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

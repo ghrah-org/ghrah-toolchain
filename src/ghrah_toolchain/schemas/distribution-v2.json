@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.ghrah.invalid/distribution-v2.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "kind": {"const": "distribution"},
+    "schema": {"type": "integer", "const": 2},
+    "id": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+    "version": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/version"},
+    "description": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"},
+    "components": {
+      "type": "object",
+      "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "manifest": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"},
+          "git": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "url": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"},
+              "commit": {"type": "string", "pattern": "^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$"}
+            },
+            "required": ["url", "commit"]
+          }
+        },
+        "required": ["manifest"]
+      }
+    },
+    "system": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "init": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/artifact"},
+        "kernel": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/artifact"},
+        "python_version": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"},
+        "python_caller_ipc": {"enum": ["threaded", "nonblocking"]},
+        "names": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"}
+      },
+      "required": ["init", "kernel"]
+    },
+    "boot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"enabled": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/ids"}},
+      "required": ["enabled"]
+    },
+    "services": {
+      "type": "object",
+      "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "component": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+          "definition": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+          "python_caller_ipc": {"enum": ["threaded", "nonblocking"]},
+          "dependencies": {
+            "type": "object",
+            "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+            "additionalProperties": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"}
+          },
+          "imports": {
+            "type": "object",
+            "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "service": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+                "binding": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+                "export": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"}
+              },
+              "required": ["service", "binding", "export"]
+            }
+          },
+          "bindings": {
+            "type": "object",
+            "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "path": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/path"},
+                "scheme": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+                "scope": {"const": "system"},
+                "namespace": {"const": "system"}
+              },
+              "required": ["path", "scheme"]
+            }
+          }
+        },
+        "required": ["component", "definition"]
+      }
+    },
+    "templates": {
+      "type": "object",
+      "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "component": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+          "definition": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+          "python_caller_ipc": {"enum": ["threaded", "nonblocking"]},
+          "dependencies": {
+            "type": "object",
+            "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+            "additionalProperties": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"}
+          },
+          "imports": {
+            "type": "object",
+            "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "service": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+                "binding": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+                "export": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"}
+              },
+              "required": ["service", "binding", "export"]
+            }
+          }
+        },
+        "required": ["component", "definition"]
+      }
+    },
+    "settings": {
+      "type": "object",
+      "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+      "additionalProperties": {"type": "object"}
+    },
+    "projections": {
+      "type": "object",
+      "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+        "additionalProperties": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "to": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/pointer"},
+                "kind": {"const": "artifact"},
+                "component": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+                "artifact": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+                "path": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"}
+              },
+              "required": ["to", "kind", "component", "artifact"]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "to": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/pointer"},
+                "kind": {"const": "instance-path"},
+                "base": {"enum": ["data", "instance"]},
+                "path": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"}
+              },
+              "required": ["to", "kind", "base", "path"]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "to": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/pointer"},
+                "kind": {"const": "instance-setting"},
+                "key": {"enum": ["data.root", "agentconf.db_path", "workspace.protected_roots"]}
+              },
+              "required": ["to", "kind", "key"]
+            }
+          ]
+        }
+      }
+    },
+    "overrides": {
+      "type": "object",
+      "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/pointer"},
+            "uniqueItems": true
+          }
+        },
+        "required": ["fields"]
+      }
+    },
+    "access": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "subject": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+          "resource": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+          "actions": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/actions"},
+          "reason": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"},
+          "scope": {"const": "system"}
+        },
+        "required": ["subject", "resource", "actions", "reason"]
+      }
+    },
+    "project_agents": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subject": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+        "template": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+        "data_dir": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"}
+      },
+      "required": ["subject", "template"]
+    },
+    "integrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "observer": {
+          "type": "object",
+          "propertyNames": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "feature": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+              "target": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+              "register_binding": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+              "assets": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/artifact"},
+              "binding": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+              "placement": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "parent": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"},
+                  "slot": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/id"}
+                },
+                "required": ["parent", "slot"]
+              }
+            },
+            "required": ["feature", "target", "register_binding", "assets"]
+          }
+        }
+      }
+    }
+  },
+  "required": ["kind", "schema", "id", "version", "components", "system", "boot"]
+}

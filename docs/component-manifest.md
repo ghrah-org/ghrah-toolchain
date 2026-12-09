@@ -1,0 +1,97 @@
+# 组件清单与构建
+
+组件清单描述一份交付物的构建任务和制品。新文件声明 `kind = "component"`、`schema = 3` 和 SemVer 版本。用作服务定义的 TOML 以 `kind = "assets"`、`format = "ghrah-service"` 交付，可单独离线校验。 [组件 Schema 3](../src/ghrah_toolchain/schemas/component-v3.json) · [服务 Schema 1](../src/ghrah_toolchain/schemas/service-v1.json)
+
+```sh
+ghrah check --component-manifest ./component.toml --json
+ghrah check --service-manifest ./services/gateway.toml
+ghrah metadata --component-manifest ./component.toml
+ghrah build --repo . --ref commit:HEAD --component-manifest component.toml --out ./dist/component
+```
+
+只读命令检查声明并输出按阶段排列的任务。构建命令从固定 Git 提交归档源码，在临时目录执行声明中的命令。对执行源码构建的信任范围与直接执行该仓的构建脚本相同。构建成功后发布完整目录。已有交付目录须另选落点。
+
+## Schema 3 任务输出
+
+工具链在首次执行任务前汇总工具缺失与版本不符。每个任务获得一个空的独立目录，路径由 `GHRAH_BUILD_OUTPUT` 提供。声明 `task` 的制品从该任务的输出目录收集，即使多个任务共用 `cwd`。uv 构建自动将 wheel 写入此目录，命令和 pnpm 脚本应将产物写入此目录。省略 `task` 的制品从源码仓根收集。
+
+```toml
+kind = "component"
+schema = 3
+id = "probe"
+version = "0.1.0"
+
+[tasks.wheel]
+phase = "build"
+backend = "uv"
+member = "probe"
+
+[artifacts.wheel]
+kind = "package"
+format = "wheel"
+task = "wheel"
+path = "*.whl"
+```
+
+独立构建适用于能够单独交付的组件。声明 `build.depends_on` 的组件需要发行版构建提供依赖制品，当前离线检查会保留这些声明。
+
+发布前按当前解释器核对 wheel 的 Python 版本、ABI 和平台标签，并核验包内元数据和 `RECORD` 摘要。Schema 3 还会从原生二进制读取平台、架构与 Linux 链接属性。Linux 静态库使用包含目标文件的归档，动态制品须能从加载器或直接依赖确认 GNU 或 musl ABI。`node-script` 交付单个 `.mjs` 文件，源项目可以在构建时把多个模块打包到该文件。交付路径须可在 Windows 上表示，同一目录和文件在所有路径中使用一致的大小写。
+
+## Schema 2 原型兼容
+
+原型清单仍可用同一入口校验和构建。以下字段和路径规则适用于 Schema 2。 [组件 Schema 2](../src/ghrah_toolchain/schemas/component-v2.json)
+
+| 表 | 字段与路径基准 |
+| --- | --- |
+| 根表 | `schema = 2`、组件 `id`、组件 `version`。 |
+| `[tasks.<id>]` | 必填 `phase` 和 `backend`。`cwd` 相对源码仓根，缺省为仓根。`depends_on` 引用同组件的任务。`tools` 从工具名映射到版本约束，空字符串表示只要求工具存在。版本探测调用 `--version`。 |
+| `[artifacts.<id>]` | 必填 `kind` 和 `path`，可安装包还需 `format`。`task` 指定生产任务，同时使 `path` 相对该任务的 `cwd`。随源码交付的文件省略 `task`，`path` 相对仓根。路径可用通配符，结果须恰好是一个文件或目录。 |
+| `[providers.<id>]` | 使用 `provider`、`kind`、`entry` 和 `schemes` 描述入口与接口。`bindings` 记录命名绑定，`requires_ready` 记录运行时的服务就绪需求。`config` 引用一个文件型资产。 |
+
+任务按 `prepare`、`build`、`check` 顺序运行。阶段内根据依赖排序，两个任务操作、目录、工具要求和前置结果均一致时复用执行结果。
+
+| 后端 | 执行语义 |
+| --- | --- |
+| `command` | 在任务目录直接执行 `argv` 参数数组。 |
+| `uv` | 准备阶段执行 `uv sync --locked`。构建阶段以原生包名 `member` 校验工作目录，在 `dist/` 生成 wheel。 |
+| `pnpm` | 准备阶段执行 `pnpm install --frozen-lockfile`。构建或检查阶段以 `member` 校验所在包，再执行原生 `script`。两个阶段分别默认运行 `build`、`test`。 |
+
+```toml
+schema = 2
+id = "probe"
+version = "0.1.0"
+
+[tasks.compile]
+phase = "build"
+backend = "command"
+argv = ["cc", "probe.c", "-o", "probe"]
+tools = { cc = "" }
+
+[artifacts.probe]
+kind = "executable"
+task = "compile"
+path = "probe"
+destination = "bin/probe"
+
+[artifacts.settings]
+kind = "assets"
+path = "config/probe.toml"
+
+[providers.probe]
+provider = "probe"
+kind = "probe"
+entry = { artifact = "probe" }
+config = "settings"
+
+[providers.probe.schemes.probe]
+contract = "example.probe/v1"
+actions = ["read"]
+```
+
+`kind` 取 `package`、`library`、`executable` 或 `assets`。例如 wheel 使用 `kind = "package"` 和 `format = "wheel"`。未指定 `destination` 时，制品落在 `artifacts/<id>/<文件或目录名>`。可以用 `target` 将制品约束到当前目标，例如 `linux-x86_64`。
+
+直接运行的服务入口使用 `entry = { artifact = "程序制品", args = ["参数"] }`。模块入口使用 `entry = { artifact = "包制品", module = "模块名" }`。这些信息进入交付记录，供装配器解析；发行版配置决定实际启动、绑定和授权，服务自己解释其配置数据。
+
+## 交付目录
+
+`manifest.json` 记录固定源码提交、组件声明摘要、实际目标与工具版本、制品路径、文件摘要、模式位和服务引用。产物校验支持普通文件、目录以及交付目录内的相对符号链接。校验和测试通过后，工具链原子发布目录。从另一工作目录或移动整个交付目录后仍可用 `ghrah_toolchain.component_build.verify_component_artifacts` 验证其中的文件。
