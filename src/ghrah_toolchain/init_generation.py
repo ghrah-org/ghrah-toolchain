@@ -1,0 +1,479 @@
+# SPDX-License-Identifier: Apache-2.0
+"""安装新版发布目录，并以真实 Init 的回执管理具名实例。"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ghrah_toolchain import snapshot
+from ghrah_toolchain.build import _sha256_file
+from ghrah_toolchain.component import relative_path
+from ghrah_toolchain.component_build import verify_component_artifacts
+from ghrah_toolchain.errors import ToolchainError
+from ghrah_toolchain.layout import (
+    BootToml,
+    DistroLayout,
+    DistroToml,
+    render_distro_toml,
+    resolve_data_root,
+)
+from ghrah_toolchain.materialize import (
+    FINGERPRINT_NAME,
+    GENERATION_TOML,
+    GenerationInfo,
+    GenerationSpec,
+    _install_python_env,
+    _uv_env,
+    _venv_python,
+    generation_fingerprint,
+    read_generation,
+)
+from ghrah_toolchain.runtime_ref import (
+    BootEntry,
+    acquire_distro_lock,
+    repoint_current,
+)
+
+if TYPE_CHECKING:
+    from ghrah_toolchain.boot import BootTarget
+
+PLAN = "runtime-plan.json"
+PINS = "runtime-requirements.txt"
+logger = logging.getLogger(__name__)
+_PREFLIGHT = (
+    "from pathlib import Path; import sys; from ghrah_init.runtime_plan import load_runtime_plan; "
+    "load_runtime_plan(Path(sys.argv[1]), data_root=Path(sys.argv[2]), "
+    "instance_root=Path(sys.argv[3]))"
+)
+
+
+def _file(root: Path, value: str) -> Path:
+    path = root / relative_path(value, PLAN)
+    if not path.resolve().is_relative_to(root.resolve()) or not path.is_file():
+        raise ToolchainError(f"{PLAN}: 无效的发布文件 {value}")
+    return path
+
+
+def _plan(root: Path) -> dict:
+    path = root / PLAN
+    try:
+        if path.is_symlink():
+            raise ValueError("运行描述须为普通文件")
+        plan = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            plan["kind"] != "runtime-plan"
+            or type(plan["schema"]) is not int
+            or plan["schema"] != 1
+            or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", plan["source_commit"])
+            or not re.fullmatch(r"3\.\d+\.\d+", plan["system"]["python"])
+        ):
+            raise ValueError("需要版本化且具有固定源码和 Python 目标的运行描述")
+        return plan
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise ToolchainError(f"{path}: 无法读取运行描述: {exc}") from exc
+
+
+def _wheels(root: Path, plan: dict) -> list[Path]:
+    wheels = set()
+    try:
+        for name, item in plan["components"].items():
+            manifest = _file(root, item["manifest"])
+            if (
+                item["manifest"] != f"components/{name}/manifest.json"
+                or manifest.is_symlink()
+                or _sha256_file(manifest) != item["sha256"]
+            ):
+                raise ToolchainError(f"{PLAN}: 组件 {name} 的交付记录摘要不一致")
+            record = verify_component_artifacts(manifest.parent)
+            if record["id"] != name or record.get("component_schema") != 3:
+                raise ToolchainError(f"{PLAN}: 组件 {name} 的交付身份不一致")
+            for spec in record["artifacts"].values():
+                if spec["kind"] == "package" and spec.get("format") == "wheel":
+                    path = manifest.parent / spec["path"]
+                    wheels.add(path)
+        selected = [_file(root, path) for path in plan["wheels"].values()]
+        if not selected or len(selected) != len(wheels) or set(selected) != wheels:
+            raise ToolchainError(f"{PLAN}: 运行环境的 wheel 集合与组件声明不一致")
+        return sorted(selected)
+    except (KeyError, TypeError, AttributeError, ValueError, OSError) as exc:
+        raise ToolchainError(f"{PLAN}: 组件交付目录无效: {exc}") from exc
+
+
+def _environment(config: DistroToml) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GHRAH_SUBJECT_")}
+    env.update(config.environment)
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTHONHOME", None)
+    return env
+
+
+def _data_root(layout: DistroLayout, config: DistroToml) -> Path:
+    data = resolve_data_root(layout, config)
+    if not data.is_absolute():
+        raise ToolchainError("新版发行版的 data.root 须为绝对路径")
+    data = data.resolve()
+    protected = (
+        layout.generations,
+        layout.versions,
+        layout.root / "logs",
+        data.parent / "snapshots",
+    )
+    if layout.root.resolve().is_relative_to(data) or any(
+        data.is_relative_to(path.resolve()) or path.resolve().is_relative_to(data)
+        for path in protected
+    ):
+        raise ToolchainError("实例数据根不能与安装代、日志或快照目录重叠")
+    return data
+
+
+def _preflight(root: Path, layout: DistroLayout, config: DistroToml) -> None:
+    interpreter = _venv_python(root / "env" / ".venv")
+    try:
+        completed = subprocess.run(
+            [
+                str(interpreter),
+                "-I",
+                "-c",
+                _PREFLIGHT,
+                str(root / PLAN),
+                str(resolve_data_root(layout, config)),
+                str(layout.root),
+            ],
+            env=_environment(config),
+            cwd=layout.root,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ToolchainError(f"Init 预检无法完成: {exc}") from exc
+    if completed.returncode:
+        reason = (completed.stderr or completed.stdout).strip().splitlines()
+        raise ToolchainError(f"Init 预检失败: {reason[-1] if reason else completed.returncode}")
+
+
+def verify_generation_plan(root: Path, info: GenerationInfo) -> None:
+    """将运行描述和安装依赖清单与本代元数据对账。"""
+    for filename, digest in ((PLAN, info.runtime_plan_sha256), (PINS, info.pins_sha256)):
+        path = root / filename
+        if not digest or path.is_symlink() or not path.is_file() or _sha256_file(path) != digest:
+            raise ToolchainError(f"安装代 {root.name} 的 {filename} 摘要不一致")
+
+
+def _configure(layout: DistroLayout) -> None:
+    if layout.distro_toml.exists():
+        return
+    layout.distro_toml.write_text(
+        render_distro_toml(
+            name=layout.root.name,
+            repo_path="",
+            source="latest",
+            gate="basic",
+            subject_port=4112,
+            webui_port=5173,
+            data_root="",
+            snapshot_keep=3,
+        ),
+        encoding="utf-8",
+    )
+
+
+def _copy_release(source: Path, stage: Path, requirements: bytes) -> None:
+    shutil.copy2(source / PLAN, stage / PLAN, follow_symlinks=False)
+    shutil.copytree(source / "components", stage / "components", symlinks=True)
+    (stage / PINS).write_bytes(requirements)
+
+
+def _prepare(
+    layout: DistroLayout,
+    source: Path,
+    spec: GenerationSpec,
+    requirements: bytes,
+    config: DistroToml,
+) -> Path:
+    target = layout.generations / spec.gen_id()
+    if target.is_symlink():
+        raise ToolchainError(f"安装代目录不能是符号链接: {target}")
+    if target.exists():
+        info = read_generation(target)
+        if info is None or info.fingerprint != generation_fingerprint(spec):
+            raise ToolchainError(f"安装代 {target.name} 的身份与候选不一致")
+        verify_generation_plan(target, info)
+        _preflight(target, layout, config)
+        return target
+    layout.generations.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".init-stage-", dir=layout.root) as temp:
+        stage = Path(temp)
+        _copy_release(source, stage, requirements)
+        if _sha256_file(stage / PLAN) != spec.runtime_plan_sha256:
+            raise ToolchainError("复制期间发布目录的运行描述发生变化")
+        plan = _plan(stage)
+        wheels = _wheels(stage, plan)
+        _install_python_env(
+            layout.root,
+            stage,
+            stage / "env" / ".venv",
+            python=plan["system"]["python"],
+            inputs=(wheels, stage / PINS),
+            environment=dict(os.environ)
+            if os.environ.get("UV_CACHE_DIR")
+            else _uv_env(layout.root),
+        )
+        _preflight(stage, layout, config)
+        (stage / GENERATION_TOML).write_text(spec.canonical_content(), encoding="utf-8")
+        (stage / FINGERPRINT_NAME).write_text(generation_fingerprint(spec) + "\n", encoding="utf-8")
+        stage.rename(target)
+    return target
+
+
+def install_release(
+    layout: DistroLayout,
+    source: Path,
+    *,
+    update: bool,
+    requirements: Path | None = None,
+    check: bool = False,
+) -> dict:
+    """物化并预检发布目录，按现有具名实例指针语义切换。"""
+    from ghrah_toolchain.instances import _locked, assert_instance_stopped
+    from ghrah_toolchain.runtime_ref import RuntimeRefManager
+
+    source = source.expanduser().resolve()
+    plan = _plan(source)
+    plan_hash = _sha256_file(source / PLAN)
+    pins = requirements or source / PINS
+    if requirements is not None or pins.exists():
+        pins_content = pins.expanduser().read_bytes()
+    else:
+        pins_content = b""
+    pins_hash = hashlib.sha256(pins_content).hexdigest()
+    identity = hashlib.sha256((plan_hash + pins_hash).encode()).hexdigest()[:20]
+    spec = GenerationSpec(
+        f"plan-{identity}", plan["source_commit"], pins_hash, runtime_plan_sha256=plan_hash
+    )
+    if update and not layout.current.exists():
+        raise ToolchainError("请先安装该具名实例")
+    with acquire_distro_lock(layout.root):
+        manager = RuntimeRefManager(root=layout.root.parent)
+        old = manager.resolve(layout.root.name) if layout.current.exists() else None
+        if update and old is None:
+            raise ToolchainError("请先安装该具名实例")
+        if old is not None:
+            info = read_generation(old.path)
+            if info is None or not info.runtime_plan_sha256:
+                raise ToolchainError("当前实例使用旧版安装契约，请选择新的实例名")
+        if check:
+            return {
+                "name": layout.root.name,
+                "current": old.version,
+                "candidate": spec.gen_id(),
+                "update_available": old.version != spec.gen_id(),
+            }
+        assert_instance_stopped(layout.root)
+        config = DistroToml.load(layout.root)
+        data_root = _data_root(layout, config)
+        target = _prepare(layout, source, spec, pins_content, config)
+        entry = BootEntry(
+            layout.root.name,
+            target.name,
+            target,
+            spec.base_commit,
+            kind="generation",
+            base_version=spec.base_version,
+        )
+        if old and old.path != target:
+            saved = snapshot.take(
+                layout,
+                config,
+                old_entry=old,
+                new_entry=entry,
+                source=f"commit:{spec.base_commit}",
+                gate="basic",
+            )
+            if saved is not None:
+                snapshot.roll(layout, config, config.snapshot_keep)
+        _configure(layout)
+        data_root.mkdir(parents=True, exist_ok=True)
+        repoint_current(layout.root, target.name)
+        with _locked(layout.root.parent):
+            boot = BootToml.load(layout.root.parent)
+            if not boot.default or boot.default.partition("/")[0] == layout.root.name:
+                boot.default = entry.label
+                boot.save(layout.root.parent)
+        return {
+            "name": layout.root.name,
+            "generation": target.name,
+            "commit": spec.base_commit,
+            "state": "installed",
+            "started": False,
+        }
+
+
+def _rollback_unready(target: BootTarget) -> None:
+    from ghrah_toolchain.boot import _within_managed_segment
+    from ghrah_toolchain.instances import _locked
+
+    layout = target.layout
+    with _locked(layout.root):
+        if not layout.current.exists() or layout.current.resolve() != target.tree:
+            return
+        if not layout.last_good.exists():
+            return
+        previous = layout.last_good.resolve()
+        if previous == target.tree or not _within_managed_segment(layout, previous):
+            return
+        info = read_generation(previous)
+        if info is None or not info.runtime_plan_sha256:
+            return
+        verify_generation_plan(previous, info)
+        repoint_current(layout.root, previous.name)
+        with _locked(layout.root.parent):
+            boot = BootToml.load(layout.root.parent)
+            if boot.default == target.label:
+                boot.default = f"{target.distro}/{previous.name}"
+                boot.save(layout.root.parent)
+        logger.warning("候选代未就绪，已恢复 current 至 %s", previous.name)
+
+
+async def _finish(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        try:
+            process.terminate()
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.wait_for(process.wait(), timeout=8)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+
+
+async def run_init_generation(
+    target: BootTarget,
+    info: GenerationInfo,
+    *,
+    stop_event: asyncio.Event | None,
+    on_ready: Callable[[], None] | None,
+    on_details: Callable[[dict], None] | None,
+) -> int:
+    """运行代内 Init，以 ready、stopped 和错误回执确认实例状态。"""
+    from ghrah_toolchain.boot import _update_last_good
+
+    loop = asyncio.get_running_loop()
+    stop = stop_event or asyncio.Event()
+    ready = False
+    terminal = None
+    process = None
+    watchers = set()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(signum, stop.set)
+    try:
+        verify_generation_plan(target.tree, info)
+        data = _data_root(target.layout, target.distro_toml)
+        data.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="ghrah-ctl-") as control:
+            socket = Path(control) / "init.sock"
+            interpreter = _venv_python(target.tree / "env" / ".venv")
+            command = [
+                str(interpreter),
+                "-I",
+                "-m",
+                "ghrah_init",
+                "--runtime-plan",
+                str(target.tree / PLAN),
+                "--data-root",
+                str(data),
+                "--instance-root",
+                str(target.layout.root),
+                "--control-socket",
+                str(socket),
+            ]
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                stdout=asyncio.subprocess.PIPE,
+                cwd=target.layout.root,
+                env=_environment(target.distro_toml),
+            )
+            assert process.stdout is not None
+            request = asyncio.create_task(stop.wait())
+            watchers.add(request)
+            deadline = loop.time() + 30
+            draining = False
+            while True:
+                read = asyncio.create_task(process.stdout.readline())
+                watchers.add(read)
+                remaining = max(0, deadline - loop.time()) if not ready or draining else None
+                done, _ = await asyncio.wait(
+                    {read, request} if not draining else {read},
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if not done:
+                    raise ToolchainError("Init 启停回执超时")
+                if request in done and not draining:
+                    draining = True
+                    deadline = loop.time() + 12
+                    if process.returncode is None:
+                        try:
+                            process.terminate()
+                        except ProcessLookupError:
+                            pass
+                if read not in done:
+                    await asyncio.wait({read}, timeout=max(0, deadline - loop.time()))
+                    if not read.done():
+                        raise ToolchainError("Init 停机回执超时")
+                watchers.discard(read)
+                line = read.result()
+                if not line:
+                    break
+                print(line.decode("utf-8", errors="replace").rstrip(), flush=True)
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    raise ToolchainError("Init 生命周期回执必须是对象")
+                if event.get("event") == "ready" and not ready and not draining:
+                    ready = True
+                    _update_last_good(target)
+                    if on_details is not None:
+                        on_details({**event, "control_socket": str(socket)})
+                    if on_ready is not None:
+                        on_ready()
+                if event.get("event") in {"failed", "stopped"}:
+                    terminal = event
+                    draining = True
+                    deadline = loop.time() + 12
+            code = await asyncio.wait_for(process.wait(), timeout=5)
+        if (
+            code != 0
+            or terminal is None
+            or terminal["event"] != "stopped"
+            or (terminal.get("service_count") != 0 or terminal.get("kernel_exit_code") != 0)
+        ):
+            diagnostic = terminal.get("error") if terminal is not None else None
+            raise ToolchainError(f"Init 未确认正常关闭: {diagnostic or code}")
+        return 0
+    except OSError, ValueError, TimeoutError, ToolchainError:
+        if process is not None:
+            await _finish(process)
+        if not ready and not stop.is_set():
+            _rollback_unready(target)
+        raise
+    finally:
+        for task in watchers:
+            task.cancel()
+        await asyncio.gather(*watchers, return_exceptions=True)
+        if process is not None:
+            await _finish(process)
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            loop.remove_signal_handler(signum)

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -384,7 +385,16 @@ def build_ability_env(layout: DistroLayout) -> dict[str, str]:
 
 def snapshots_dir(layout: DistroLayout, distro_toml: DistroToml) -> Path:
     """快照目录：与数据盘根同级（默认 ``<distro>/snapshots``，外置时同级跟随）。"""
-    return resolve_data_root(layout, distro_toml).parent / "snapshots"
+    data = resolve_data_root(layout, distro_toml)
+    base = data.parent / "snapshots"
+    if data.parent.resolve() != layout.root.resolve():
+        from ghrah_toolchain.materialize import read_generation
+
+        info = read_generation(layout.current)
+        if info and info.runtime_plan_sha256:
+            identity = hashlib.sha256(os.fsencode(layout.root.resolve())).hexdigest()[:12]
+            return base / f"{layout.root.name}-{identity}"
+    return base
 
 
 def render_distro_toml(

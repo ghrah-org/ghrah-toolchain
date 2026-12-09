@@ -141,8 +141,43 @@ def _cmd_distro_list(args: argparse.Namespace) -> int:
 # ── install ─────────────────────────────────────────────────
 
 
+def _cmd_install_release(args: argparse.Namespace, *, update: bool) -> int:
+    from ghrah_toolchain.init_generation import install_release
+
+    if (
+        args.repo
+        or getattr(args, "ref", None)
+        or getattr(args, "source", None)
+        or getattr(args, "version", None)
+        or getattr(args, "fetch", False)
+        or getattr(args, "no_fetch", False)
+        or getattr(args, "adopt_legacy_data", False)
+        or getattr(args, "subject_port", 4112) != 4112
+        or getattr(args, "webui_port", 5173) != 5173
+        or args.gate not in (None, "basic")
+    ):
+        raise ToolchainError("--release 使用发布代自身的来源、端口和基础门禁")
+    name = _instance_name(args)
+    result = install_release(
+        DistroLayout(resolve_distro_root(name)),
+        Path(args.release),
+        update=update,
+        requirements=Path(args.requirements) if args.requirements else None,
+        check=getattr(args, "check", False),
+    )
+    if args.json or getattr(args, "check", False):
+        _print_result(result)
+    else:
+        print(f"[{name}] 已选择安装代 {result['generation']}，使用 ghrah distro start 启动")
+    return 0
+
+
 def _cmd_install(args: argparse.Namespace) -> int:
     """安装发行版版本：建 distro.toml（首装）→ 门禁 → 快照 → 重指 → 写配置。"""
+    if getattr(args, "release", None):
+        return _cmd_install_release(args, update=False)
+    if getattr(args, "requirements", None):
+        raise ToolchainError("--requirements 需要 --release")
     distro = _instance_name(args)
     root = ghrah_root()
     distro_root = resolve_distro_root(distro, root)
@@ -292,6 +327,10 @@ def _cmd_runtime_status(args: argparse.Namespace) -> int:
 
 def _cmd_runtime_update(args: argparse.Namespace) -> int:
     """前移引导菜单：``ensure(update=True)``（门禁 → 快照 → 重指 → 按需 sync）。"""
+    if getattr(args, "release", None):
+        return _cmd_install_release(args, update=True)
+    if getattr(args, "requirements", None):
+        raise ToolchainError("--requirements 需要 --release")
     distro = _instance_name(args)
     distro_toml = DistroToml.load(resolve_distro_root(distro))
     manager = RuntimeRefManager(repo=args.repo)
@@ -539,6 +578,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     name = _instance_name(args)
     state = instance_status(name)
     layout = DistroLayout(resolve_distro_root(name))
+    entry = None
     try:
         entry = RuntimeRefManager().resolve(name)
         state["installation"] = {
@@ -549,10 +589,19 @@ def _cmd_status(args: argparse.Namespace) -> int:
     except RuntimeRefError as exc:
         state["installation"] = {"state": "incomplete", "error": str(exc)}
     config = DistroToml.load(layout.root)
-    state["addresses"] = {
+    addresses = {
         "subject": f"http://127.0.0.1:{config.subject_port}",
         "webui": f"http://127.0.0.1:{config.webui_port}",
     }
+    if entry is not None:
+        info = read_generation(entry.path)
+        if info and info.runtime_plan_sha256:
+            addresses = {
+                "observer": item["details"]["observer_url"]
+                for item in state.get("init", {}).get("services", {}).values()
+                if item.get("details", {}).get("observer_url")
+            }
+    state["addresses"] = addresses
     state["health"] = "not-probed"
     if args.json:
         _print_result(state)
@@ -563,9 +612,12 @@ def _cmd_status(args: argparse.Namespace) -> int:
             print(f"安装版本: {installation['generation']}（源码提交: {installation['commit']}）")
         else:
             print(f"安装不完整: {installation['error']}")
-        print(f"前端页面: {state['addresses']['webui']}")
-        print(f"后端接口: {state['addresses']['subject']}")
-        print("以上地址来自配置，本次未检查服务是否可访问。")
+        if "webui" in addresses:
+            print(f"前端页面: {addresses['webui']}")
+            print(f"后端接口: {addresses['subject']}")
+            print("以上地址来自配置，本次未检查服务是否可访问。")
+        elif "observer" in addresses:
+            print(f"Observer: {addresses['observer']}")
         if state.get("error"):
             print(f"最近错误: {state['error']}")
     return 0

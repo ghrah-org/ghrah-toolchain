@@ -17,6 +17,8 @@ def _install(parser):
     _target(parser)
     _json(parser)
     parser.add_argument("--repo", "--from", dest="repo", help="本地 Git 路径或 HTTPS/SSH 仓库 URL")
+    parser.add_argument("--release", help="带 runtime-plan.json 的已构建发行版目录")
+    parser.add_argument("--requirements", help="新版发布代的锁定 Python 依赖清单")
     parser.add_argument(
         "--ref", help="源码版本：latest、branch:<名称>、tag:<名称> 或 commit:<提交编号>"
     )
@@ -32,6 +34,8 @@ def _install(parser):
 def _update(parser):
     _target(parser)
     parser.add_argument("--repo", help="本次更新使用的本地 Git 路径或远程 URL")
+    parser.add_argument("--release", help="带 runtime-plan.json 的候选发行版目录")
+    parser.add_argument("--requirements", help="新版发布代的锁定 Python 依赖清单")
     parser.add_argument(
         "--source", "--ref", dest="source", help="本次更新使用的源码版本，不改变已保存的更新来源"
     )

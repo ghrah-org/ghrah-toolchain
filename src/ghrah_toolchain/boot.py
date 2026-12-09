@@ -409,6 +409,7 @@ async def run_boot(
     webui_dev: bool = False,
     webui_dev_dir_arg: str | Path | None = None,
     on_ready: Callable[[], None] | None = None,
+    on_init_details: Callable[[dict], None] | None = None,
 ) -> int:
     """引导并监督：物化数据盘 → spawn OS（+ 前端）→ 健康检查 → 运行至停止。
 
@@ -436,6 +437,19 @@ async def run_boot(
         with acquire_distro_lock(target.layout.root):
             repoint_current(target.layout.root, target.version)
         logger.info("恢复启动：已将当前安装版本切换到 generations/%s", target.version)
+    from ghrah_toolchain.materialize import read_generation
+
+    info = read_generation(target.tree)
+    if info and info.runtime_plan_sha256:
+        from ghrah_toolchain.init_generation import run_init_generation
+
+        if no_webui or webui_dev or webui_dev_dir_arg is not None:
+            raise ToolchainError("新版发行版的前端由运行描述选择")
+        return await run_init_generation(
+            target, info, stop_event=stop_event, on_ready=on_ready, on_details=on_init_details
+        )
+    if (target.tree / "runtime-plan.json").exists():
+        raise ToolchainError("安装代缺少运行描述摘要")
     data_root = resolve_data_root(target.layout, target.distro_toml)
     ensure_data_dirs(data_root)
     sport = subject_port if subject_port is not None else target.distro_toml.subject_port

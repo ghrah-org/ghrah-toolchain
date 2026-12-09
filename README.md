@@ -100,6 +100,24 @@ ghrah build --repo /path/to/runtime --ref commit:COMMIT \
 
 ## 安装、启动和管理发行版实例
 
+### 安装带运行描述的发布目录
+
+包含 `runtime-plan.json` 的新版发布目录可直接安装为具名代。对带 `uv.lock` 的发行版源码，构建会附带 `runtime-requirements.txt`。已有发布目录也可用 `--requirements` 指定外部锁定依赖清单。
+
+```sh
+ghrah distro install subject-project --release ./dist/subject-project
+ghrah distro start subject-project
+ghrah distro status subject-project --json
+ghrah distro stop subject-project
+ghrah distro update subject-project --release ./dist/subject-project-next --check
+ghrah distro update subject-project --release ./dist/subject-project-next
+ghrah distro start subject-project
+```
+
+安装和更新会核验组件及 wheel，并用代内 Init 执行启动前预检。更新在实例停止后备份数据并切换 `current`。Init 报告就绪后更新 `last-good`，状态和日志记录实际 Observer 地址与就绪回执。候选未就绪即退出时，`current` 回到可验证的上次成功代，随后可用同一名称启动。数据快照保留供显式恢复。
+
+### 安装旧版源码仓发行版
+
 首次安装需要明确的运行时源码仓，可使用远程 URL 或已有本地路径：
 
 ```sh

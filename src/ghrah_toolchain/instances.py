@@ -17,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import psutil
 
@@ -134,6 +135,7 @@ def instance_status(name: str) -> dict[str, Any]:
         "generation": record["generation"],
         "log": str(root / "logs" / f"{record['token']}.log"),
         "error": record.get("error"),
+        **({"init": record["init"]} if "init" in record and state == "running" else {}),
     }
 
 
@@ -149,6 +151,8 @@ def assert_instance_stopped(root: Path) -> None:
         raise ToolchainError(
             f"[{root.name}] 实例的后台管理进程仍在运行，请先 ghrah distro stop {root.name}"
         )
+    if record and record.get("init") and _session_busy_ports(root, record):
+        raise ToolchainError(f"[{root.name}] Observer 仍在监听，无法确认实例已停止")
     pidfile = boot_pid_path(root)
     if pidfile.exists():
         try:
@@ -159,7 +163,9 @@ def assert_instance_stopped(root: Path) -> None:
             raise ToolchainError(f"[{root.name}] 旧会话仍在运行，请先停止")
 
 
-def _transition(root: Path, token: str, state: str, error: str | None = None) -> None:
+def _transition(
+    root: Path, token: str, state: str, error: str | None = None, *, details: dict | None = None
+) -> None:
     with _locked(root):
         record = _read(root)
         if record is None or record["token"] != token:
@@ -167,6 +173,8 @@ def _transition(root: Path, token: str, state: str, error: str | None = None) ->
         if state == "running" and record["state"] == "stopping":
             return
         record.update(state=state, error=error)
+        if details is not None:
+            record["init"] = details
         _write(root, record)
 
 
@@ -177,7 +185,13 @@ def start_instance(
     root = resolve_distro_root(name)
     token = uuid.uuid4().hex
     with _locked(root):
+        from ghrah_toolchain.materialize import read_generation
+
         target = resolve_boot_target(name, None)
+        info = read_generation(root / "current")
+        init_backend = bool(info and info.runtime_plan_sha256)
+        if init_backend and no_webui:
+            raise ToolchainError("新版发行版的前端由运行描述选择")
         previous = _read(root)
         if previous and previous["state"] in _ACTIVE and _process(previous) is not None:
             return instance_status(name)
@@ -237,6 +251,7 @@ def start_instance(
                 "created": created,
                 "state": "starting",
                 "generation": target.version,
+                **({"backend": "init"} if init_backend else {}),
             },
         )
     if foreground:
@@ -280,6 +295,9 @@ def serve_instance(name: str, token: str, *, no_webui: bool = False) -> int:
     try:
         target = resolve_boot_target(name, record["generation"])
 
+        def init_ready(details: dict) -> None:
+            _transition(root, token, "running", details=details)
+
         async def supervise() -> int:
             stop = asyncio.Event()
 
@@ -303,6 +321,7 @@ def serve_instance(name: str, token: str, *, no_webui: bool = False) -> int:
                     no_browser=True,
                     on_ready=ready,
                     stop_event=stop,
+                    **({"on_init_details": init_ready} if record.get("backend") == "init" else {}),
                 )
             finally:
                 watcher.cancel()
@@ -341,7 +360,7 @@ def stop_instance(name: str, *, timeout: float = 15.0) -> int:
             # “看不见进程”不等于“已停止”：不同 PID 命名空间或监督者
             # 异常退出留下的孤儿子进程仍可能占着端口。此时宁可报错，
             # 也不要把仍在服务的实例报告成已停止。
-            busy = _busy_ports(root, None, None)
+            busy = _session_busy_ports(root, record)
             if busy:
                 raise ToolchainError(
                     f"[{name}] 无法确认后台管理进程的身份（进程编号: {record['pid']}），"
@@ -368,12 +387,28 @@ def stop_instance(name: str, *, timeout: float = 15.0) -> int:
         if latest and latest["token"] == record["token"]:
             latest["state"] = "stopped"
             _write(root, latest)
-    busy = _busy_ports(root, None, None)
+    busy = _session_busy_ports(root, record)
     if busy:
         raise ToolchainError(
             f"[{name}] 后台管理进程已退出，但端口仍被占用: {busy}（可能有残留子进程）"
         )
     return 0
+
+
+def _session_busy_ports(root: Path, record: dict) -> list[int]:
+    from ghrah_toolchain.lifecycle import port_in_use
+
+    if record.get("backend") != "init" and not record.get("init"):
+        return _busy_ports(root, None, None)
+    ports = set()
+    for service in record.get("init", {}).get("services", {}).values():
+        url = service.get("details", {}).get("observer_url")
+        if not url:
+            continue
+        address = urlsplit(url)
+        if address.hostname == "127.0.0.1" and address.port:
+            ports.add(address.port)
+    return [port for port in sorted(ports) if port_in_use("127.0.0.1", port)]
 
 
 def read_logs(name: str, *, tail: int = 100) -> str:

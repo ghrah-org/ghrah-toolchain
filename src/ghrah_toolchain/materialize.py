@@ -115,6 +115,7 @@ class GenerationSpec:
     plugins: tuple[PluginRef, ...] = field(default=())
     catalog_sha256: str = ""
     release_sha256: str = ""
+    runtime_plan_sha256: str = ""
 
     def gen_id(self) -> str:
         return generation_id(self.base_version, self.plugins)
@@ -165,6 +166,8 @@ def render_generation_toml(spec: GenerationSpec, *, built_at: str | None) -> str
         lines.append(f'catalog_sha256 = "{_escape(spec.catalog_sha256)}"')
     if spec.release_sha256:
         lines.append(f'release_sha256 = "{_escape(spec.release_sha256)}"')
+    if spec.runtime_plan_sha256:
+        lines.append(f'runtime_plan_sha256 = "{_escape(spec.runtime_plan_sha256)}"')
     if built_at is not None:
         lines.append(f'built_at = "{_escape(built_at)}"')
     for plugin in sorted(spec.plugins, key=lambda p: p.name):
@@ -198,6 +201,7 @@ class GenerationInfo:
     fingerprint: str | None
     catalog_sha256: str | None = None
     release_sha256: str | None = None
+    runtime_plan_sha256: str | None = None
 
 
 def read_generation(gen_dir: Path) -> GenerationInfo | None:
@@ -220,6 +224,7 @@ def read_generation(gen_dir: Path) -> GenerationInfo | None:
         for key in (
             "catalog_sha256",
             "release_sha256",
+            "runtime_plan_sha256",
         )
     ):
         return None
@@ -247,6 +252,7 @@ def read_generation(gen_dir: Path) -> GenerationInfo | None:
         fingerprint=fingerprint,
         catalog_sha256=catalog_sha256,
         release_sha256=release_digest,
+        runtime_plan_sha256=section.get("runtime_plan_sha256"),
     )
 
 
@@ -254,9 +260,19 @@ def generation_complete(gen_dir: Path) -> bool:
     """检查运行环境，并校验新代的 catalog 文件。"""
     gen_dir = Path(gen_dir)
     py = _venv_python(gen_dir / "env" / ".venv")
-    if not py.is_file() or not (gen_dir / "env" / "node" / "node_modules").is_dir():
+    if not py.is_file():
         return False
     info = read_generation(gen_dir)
+    if info and info.runtime_plan_sha256:
+        from ghrah_toolchain.init_generation import verify_generation_plan
+
+        try:
+            verify_generation_plan(gen_dir, info)
+        except OSError, ToolchainError:
+            return False
+        return True
+    if not (gen_dir / "env" / "node" / "node_modules").is_dir():
+        return False
     catalog = gen_dir / CATALOG_FILE
     try:
         generation_release(gen_dir, info)
@@ -497,6 +513,7 @@ def _install_python_env(
     *,
     python: str | None = None,
     inputs: tuple[list[Path], Path] | None = None,
+    environment: dict[str, str] | None = None,
 ) -> None:
     """``uv venv`` + ``uv pip install`` 基座 wheels + pins 平铺（安装期零解析）。
 
@@ -517,9 +534,10 @@ def _install_python_env(
     if not pins.is_file():
         raise MaterializeError(f"构建结果中缺少依赖版本清单 pins.txt: {base_tree}")
     request = python or runtime_python(_read_base_manifest(base_tree))
+    env = _uv_env(distro_root) if environment is None else environment
     _run(
         ["uv", "venv", "--relocatable", "--python", request, str(venv)],
-        env=_uv_env(distro_root),
+        env=env,
     )
     py = _venv_python(venv)
     cmd = ["uv", "pip", "install", f"--python={py}"]
@@ -527,9 +545,9 @@ def _install_python_env(
         cmd.append("--no-deps")
     cmd += [str(w) for w in wheels]
     cmd += ["-r", str(pins)]
-    _run(cmd, env=_uv_env(distro_root))
+    _run(cmd, env=env)
     if inputs is not None:
-        _run(["uv", "pip", "check", f"--python={py}"], env=_uv_env(distro_root))
+        _run(["uv", "pip", "check", f"--python={py}"], env=env)
 
 
 def _install_webui_env(

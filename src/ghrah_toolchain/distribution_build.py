@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from graphlib import TopologicalSorter
 from pathlib import Path
 
-from ghrah_toolchain.build import _archive_source, _sha256_file, normalize_commit
+from ghrah_toolchain.build import _archive_source, _run, _sha256_file, normalize_commit
 from ghrah_toolchain.component import load_component, relative_path
 from ghrah_toolchain.component_build import (
     build_component,
@@ -182,6 +182,21 @@ def build_distribution(
         built = Distribution(distribution.path, distribution.data, components, deliveries)
         built.check()
         plan = assemble_runtime_plan(built, release, commit, digests)
+        if (source / "uv.lock").is_file():
+            exported = _run(
+                [
+                    "uv",
+                    "export",
+                    "--locked",
+                    "--no-dev",
+                    "--no-emit-workspace",
+                    "--no-hashes",
+                    "--no-header",
+                    "--no-annotate",
+                ],
+                cwd=source,
+            )
+            (release / "runtime-requirements.txt").write_text(exported.stdout, encoding="utf-8")
         (release / "build-receipt.json").write_text(
             json.dumps(
                 {"schema": 1, "source_commit": commit, "components": receipts},
