@@ -41,6 +41,8 @@ dev = [
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "-m 'not integration'"
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = "1"
 markers = [
     "integration: 真实 uv sync / pnpm install 集成验证（默认跳过）",
 ]
