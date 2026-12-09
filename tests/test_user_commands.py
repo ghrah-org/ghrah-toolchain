@@ -27,6 +27,10 @@ def test_named_service_route_keeps_whole_instance_command():
     parser = _build_parser()
     whole = parser.parse_args(_service_argv(["distro", "stop", "service"]))
     assert whole.name == "service" and not hasattr(whole, "service_action")
+    install = parser.parse_args(
+        _service_argv(["distro", "install", "service", "--release", "dist"])
+    )
+    assert (install.name, install.release) == ("service", "dist")
     named = parser.parse_args(_service_argv(["distro", "stop", "service", "status", "--json"]))
     assert (named.name, named.service_action, named.json) == ("stop", "status", True)
     default = parser.parse_args(_service_argv(["service", "start", "counter"]))

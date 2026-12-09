@@ -951,11 +951,28 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _service_argv(argv: list[str]) -> list[str]:
-    # 保留三词的 `distro stop service`，它停止名为 service 的整实例。
+    # 整实例命令允许实例名 service，后面的选项仍归原命令解析。
     prefix = next((index for index, arg in enumerate(argv) if arg not in ("-v", "--verbose")), 0)
     command = argv[prefix:]
-    if len(command) >= 4 and command[0] == "distro" and command[2] == "service":
-        return [*argv[:prefix], "service", f"--instance={command[1]}", *command[3:]]
+    if len(command) >= 3 and command[0] == "distro" and command[2] == "service":
+        target = command[1]
+        whole = target in {
+            "install",
+            "create",
+            "update",
+            "start",
+            "boot",
+            "stop",
+            "restart",
+            "status",
+            "logs",
+            "list",
+            "ps",
+            "config",
+            "default",
+        }
+        if not whole or (len(command) > 3 and not command[3].startswith("-")):
+            return [*argv[:prefix], "service", f"--instance={target}", *command[3:]]
     return argv
 
 
