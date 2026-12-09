@@ -114,6 +114,8 @@ ghrah distro update subject-project --release ./dist/subject-project-next
 ghrah distro start subject-project
 ```
 
+新版发行版由 `ghrah start <实例名>` 或 `ghrah distro start <实例名>` 启动。工具链按安装代的制品锁选择旧 `ghrah-init` 或新 `ghrah-service-manager`。Schema 2 的 `system.init` 和直接启动命令 `ghrah-init` 已弃用，兼容期内仍可使用。Schema 2 文件仍需指定 `system.init`。
+
 安装和更新会核验组件及 wheel，并用代内 Init 执行启动前预检。更新在实例停止后备份数据并切换 `current`。Init 报告就绪后更新 `last-good`，状态和日志记录实际 Observer 地址与就绪回执。候选未就绪即退出时，`current` 回到可验证的上次成功代，随后可用同一名称启动。数据快照保留供显式恢复。
 
 ### 安装旧版源码仓发行版

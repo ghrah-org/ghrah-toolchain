@@ -15,6 +15,7 @@ from packaging.version import Version
 
 from ghrah_toolchain.distribution import Distribution
 from ghrah_toolchain.errors import BuildError
+from ghrah_toolchain.init_artifact import locked_init
 from ghrah_toolchain.manifest import _load
 from ghrah_toolchain.native_artifact import host_target
 
@@ -24,7 +25,9 @@ def _artifact(distribution: Distribution, component: str, artifact: str) -> Path
     return directory / record["artifacts"][artifact]["path"]
 
 
-def _wheel(path: Path, module: str, *, bootstrap: str | None = None) -> None:
+def _wheel(
+    path: Path, module: str, *, bootstrap: str | None = None, init_script: bool = False
+) -> None:
     name, _, _, tags = parse_wheel_filename(path.name)
     if bootstrap is not None and name != bootstrap:
         raise BuildError(f"{path.name}: 引导制品需要 {bootstrap} wheel")
@@ -35,13 +38,13 @@ def _wheel(path: Path, module: str, *, bootstrap: str | None = None) -> None:
         files = set(wheel.namelist())
         if not files.intersection({f"{base}.py", f"{base}/__main__.py"}):
             raise BuildError(f"{path.name}: 缺少可启动模块 {module}")
-        if bootstrap == "ghrah-init":
+        if init_script:
             entry_points = next(
                 (f for f in files if f.endswith(".dist-info/entry_points.txt")), None
             )
             if entry_points is None or not any(
                 line.partition("=")[0].strip() == "ghrah-init"
-                and line.partition("=")[2].strip() == "ghrah_init.__main__:main"
+                and line.partition("=")[2].strip() == f"{module}.__main__:main"
                 for line in wheel.read(entry_points).decode().splitlines()
             ):
                 raise BuildError(f"{path.name}: 缺少 ghrah-init 启动入口")
@@ -163,10 +166,9 @@ def assemble_runtime_plan(
     if Version(python) not in SpecifierSet(system.get("python_version", ">=3.15,<3.16")):
         raise BuildError(f"system.python_version: 当前构建目标 Python {python} 不符合声明")
     system["python"] = python
-    for role, module in (("init", "ghrah_init"), ("kernel", "ghrah_kernel")):
+    for role in ("init", "kernel"):
         reference = system[role]
         path = _artifact(distribution, reference["component"], reference["artifact"])
-        _wheel(path, module, bootstrap=f"ghrah-{role}")
         system[role] = path.relative_to(root).as_posix()
     selected_wheels = {}
     for component, (directory, record) in distribution.deliveries.items():
@@ -180,6 +182,12 @@ def assemble_runtime_plan(
                     f"components.{component}: Python wheel 重复或目标不兼容: {path.name}"
                 )
             selected_wheels[wheel] = path.relative_to(root).as_posix()
+    try:
+        name, module = locked_init(system["init"], selected_wheels)
+    except ValueError as exc:
+        raise BuildError(str(exc)) from exc
+    _wheel(root / system["init"], module, bootstrap=name, init_script=True)
+    _wheel(root / system["kernel"], "ghrah_kernel", bootstrap="ghrah-kernel")
     return {
         "kind": "runtime-plan",
         "schema": 1,

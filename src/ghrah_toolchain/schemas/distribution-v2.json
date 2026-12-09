@@ -34,7 +34,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "init": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/artifact"},
+        "init": {
+          "$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/artifact",
+          "description": "Schema 2 的必填引导制品引用。后续由 ghrah CLI 接管选择。",
+          "deprecated": true
+        },
         "kernel": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/artifact"},
         "python_version": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"},
         "python_caller_ipc": {"enum": ["threaded", "nonblocking"]},

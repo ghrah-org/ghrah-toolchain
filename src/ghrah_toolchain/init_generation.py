@@ -22,6 +22,7 @@ from ghrah_toolchain.build import _sha256_file
 from ghrah_toolchain.component import relative_path
 from ghrah_toolchain.component_build import verify_component_artifacts
 from ghrah_toolchain.errors import ToolchainError
+from ghrah_toolchain.init_artifact import locked_init
 from ghrah_toolchain.layout import (
     BootToml,
     DistroLayout,
@@ -53,9 +54,9 @@ PLAN = "runtime-plan.json"
 PINS = "runtime-requirements.txt"
 logger = logging.getLogger(__name__)
 _PREFLIGHT = (
-    "from pathlib import Path; import sys; from ghrah_init.runtime_plan import load_runtime_plan; "
-    "load_runtime_plan(Path(sys.argv[1]), data_root=Path(sys.argv[2]), "
-    "instance_root=Path(sys.argv[3]))"
+    "from importlib import import_module; from pathlib import Path; import sys; "
+    "load = import_module(sys.argv[1] + '.runtime_plan').load_runtime_plan; "
+    "load(Path(sys.argv[2]), data_root=Path(sys.argv[3]), instance_root=Path(sys.argv[4]))"
 )
 
 
@@ -111,6 +112,14 @@ def _wheels(root: Path, plan: dict) -> list[Path]:
         raise ToolchainError(f"{PLAN}: 组件交付目录无效: {exc}") from exc
 
 
+def _init_module(plan: dict) -> str:
+    try:
+        _, module = locked_init(plan["system"]["init"], plan["wheels"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ToolchainError(f"{PLAN}: 无法确定服务管理器入口: {exc}") from exc
+    return module
+
+
 def _environment(config: DistroToml) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GHRAH_SUBJECT_")}
     env.update(config.environment)
@@ -138,7 +147,7 @@ def _data_root(layout: DistroLayout, config: DistroToml) -> Path:
     return data
 
 
-def _preflight(root: Path, layout: DistroLayout, config: DistroToml) -> None:
+def _preflight(root: Path, layout: DistroLayout, config: DistroToml, module: str) -> None:
     interpreter = _venv_python(root / "env" / ".venv")
     try:
         completed = subprocess.run(
@@ -147,6 +156,7 @@ def _preflight(root: Path, layout: DistroLayout, config: DistroToml) -> None:
                 "-I",
                 "-c",
                 _PREFLIGHT,
+                module,
                 str(root / PLAN),
                 str(resolve_data_root(layout, config)),
                 str(layout.root),
@@ -211,7 +221,7 @@ def _prepare(
         if info is None or info.fingerprint != generation_fingerprint(spec):
             raise ToolchainError(f"安装代 {target.name} 的身份与候选不一致")
         verify_generation_plan(target, info)
-        _preflight(target, layout, config)
+        _preflight(target, layout, config, _init_module(_plan(target)))
         return target
     layout.generations.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".init-stage-", dir=layout.root) as temp:
@@ -220,6 +230,7 @@ def _prepare(
         if _sha256_file(stage / PLAN) != spec.runtime_plan_sha256:
             raise ToolchainError("复制期间发布目录的运行描述发生变化")
         plan = _plan(stage)
+        module = _init_module(plan)
         wheels = _wheels(stage, plan)
         _install_python_env(
             layout.root,
@@ -231,7 +242,7 @@ def _prepare(
             if os.environ.get("UV_CACHE_DIR")
             else _uv_env(layout.root),
         )
-        _preflight(stage, layout, config)
+        _preflight(stage, layout, config, module)
         (stage / GENERATION_TOML).write_text(spec.canonical_content(), encoding="utf-8")
         (stage / FINGERPRINT_NAME).write_text(generation_fingerprint(spec) + "\n", encoding="utf-8")
         stage.rename(target)
@@ -381,6 +392,7 @@ async def run_init_generation(
         loop.add_signal_handler(signum, stop.set)
     try:
         verify_generation_plan(target.tree, info)
+        module = _init_module(_plan(target.tree))
         data = _data_root(target.layout, target.distro_toml)
         data.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="ghrah-ctl-") as control:
@@ -390,7 +402,7 @@ async def run_init_generation(
                 str(interpreter),
                 "-I",
                 "-m",
-                "ghrah_init",
+                module,
                 "--runtime-plan",
                 str(target.tree / PLAN),
                 "--data-root",
