@@ -13,6 +13,12 @@
 
 **从源码仓库安装／更新需要系统 Git**，以及构建所需的 uv、pnpm 和 Node。Git 不需要成为所有用户命令的依赖：已安装实例的 start/stop/status/logs 直接使用安装产物。缺少 Git 时源码安装会给出提示，`self doctor` 可查看依赖路径；工具链不自动安装系统 Git。
 
+## 安装 v0.3.0 Linux x86_64 候选
+
+产品和工具链共用 [验收批次 48369066572](https://github.com/ghrah-org/ghrah-monorepo/actions/runs/48369066572)。请从同一次运行取得 `release-toolchain`、`release-summary` 和对应发行包，按汇总中的摘要安装 wheel 及发行版。 [候选的完整安装步骤](https://github.com/ghrah-org/ghrah-toolchain/tree/ci/t2-release#安装已验收的-v030-候选)
+
+下文的源码安装说明对应工具链默认分支。
+
 ## 安装本工具链并安装九夏
 
 目前仅支持从源码开始。先克隆本仓库并安装依赖：
