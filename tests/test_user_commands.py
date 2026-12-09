@@ -13,7 +13,7 @@ import psutil
 import pytest
 import test_install_packages as install_support
 
-from ghrah_toolchain.cli import _build_parser, main
+from ghrah_toolchain.cli import _build_parser, _service_argv, main
 from ghrah_toolchain.errors import RuntimeRefError
 from ghrah_toolchain.layout import BootToml, DistroToml
 from ghrah_toolchain.runtime_ref import RuntimeRefManager, _lock_is_stale
@@ -21,6 +21,16 @@ from ghrah_toolchain.runtime_ref import RuntimeRefManager, _lock_is_stale
 home = install_support.home
 repo = install_support.repo
 fake_build = install_support.fake_build
+
+
+def test_named_service_route_keeps_whole_instance_command():
+    parser = _build_parser()
+    whole = parser.parse_args(_service_argv(["distro", "stop", "service"]))
+    assert whole.name == "service" and not hasattr(whole, "service_action")
+    named = parser.parse_args(_service_argv(["distro", "stop", "service", "status", "--json"]))
+    assert (named.name, named.service_action, named.json) == ("stop", "status", True)
+    default = parser.parse_args(_service_argv(["service", "start", "counter"]))
+    assert (default.name, default.service_action, default.service_id) == (None, "start", "counter")
 
 
 def test_install_check_update_and_config_workflow(home, repo, fake_build, capsys):

@@ -160,8 +160,9 @@ def assemble_runtime_plan(
     system = dict(data["system"])
     if names := system.get("names"):
         actions = distribution.definitions[names]["schemes"]["ns"]["actions"]
-        if set(actions) != {"bind", "unbind", "inspect"}:
-            raise BuildError("system.names: 目标 Init 的命名契约仅支持 bind、unbind、inspect")
+        legacy = {"bind", "unbind", "inspect"}
+        if set(actions) not in (legacy, legacy | {"replace_bindings", "binding_result"}):
+            raise BuildError("system.names: 命名契约缺少完整的发布或对账动作")
     python = platform.python_version()
     if Version(python) not in SpecifierSet(system.get("python_version", ">=3.15,<3.16")):
         raise BuildError(f"system.python_version: 当前构建目标 Python {python} 不符合声明")

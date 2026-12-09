@@ -572,6 +572,30 @@ def _print_result(data: dict, scope: str = "user") -> None:
     )
 
 
+def _cmd_service(args: argparse.Namespace) -> int:
+    from ghrah_toolchain.instances import instance_status
+    from ghrah_toolchain.service_control import request_service
+
+    name = _instance_name(args)
+    state = instance_status(name)
+    if state["state"] != "running":
+        raise ToolchainError(f"[{name}] 实例未运行")
+    endpoint = state.get("init", {}).get("control_socket")
+    if not isinstance(endpoint, str):
+        raise ToolchainError(f"[{name}] 运行记录没有服务管理套接字")
+    service = getattr(args, "service_id", None)
+    try:
+        result = request_service(Path(endpoint), args.service_action, service)
+    except (ValueError, OSError, ToolchainError) as exc:
+        raise ToolchainError(f"[{name}] {service + ': ' if service else ''}{exc}") from exc
+    if args.json:
+        _print_result({"instance": name, "service": service, "result": result})
+    else:
+        print(f"[{name}] {service or '服务状态'}")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     from ghrah_toolchain.instances import instance_status
 
@@ -859,6 +883,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "stop": _cmd_stop,
             "restart": _cmd_restart,
             "status": _cmd_status,
+            "service": _cmd_service,
             "list": _cmd_distro_list,
             "logs": _cmd_logs,
             "config": _cmd_config,
@@ -925,9 +950,18 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _service_argv(argv: list[str]) -> list[str]:
+    # 保留三词的 `distro stop service`，它停止名为 service 的整实例。
+    prefix = next((index for index, arg in enumerate(argv) if arg not in ("-v", "--verbose")), 0)
+    command = argv[prefix:]
+    if len(command) >= 4 and command[0] == "distro" and command[2] == "service":
+        return [*argv[:prefix], "service", f"--instance={command[1]}", *command[3:]]
+    return argv
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_service_argv(sys.argv[1:] if argv is None else argv))
     logging.basicConfig(
         level=logging.DEBUG if getattr(args, "verbose", False) else logging.WARNING,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",

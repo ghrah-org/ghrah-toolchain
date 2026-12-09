@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from argparse import SUPPRESS
+
 
 def _target(parser):
     parser.add_argument("name", nargs="?", help="实例名（省略时使用已配置的默认实例）")
@@ -138,6 +140,16 @@ def register_user_commands(subparsers, handlers):
     default = grouped.add_parser("default", help="设置省略实例名时使用的默认实例")
     _target(default)
     default.set_defaults(func=handlers["default"])
+
+    service = subparsers.add_parser("service", help="管理运行中实例的单个服务")
+    service.add_argument("--instance", dest="name", help=SUPPRESS)
+    service_ops = service.add_subparsers(dest="service_action", required=True)
+    for action in ("status", "start", "stop"):
+        operation = service_ops.add_parser(action)
+        if action != "status":
+            operation.add_argument("service_id")
+        _json(operation)
+        operation.set_defaults(func=handlers["service"])
 
     runtime = subparsers.add_parser("runtime", help="版本管理兼容入口")
     runtime_subs = runtime.add_subparsers(dest="subcommand", required=True)
