@@ -12,7 +12,22 @@
     "build": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {"depends_on": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/ids"}}
+      "properties": {
+        "depends_on": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/ids"},
+        "source_inputs": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"}
+        },
+        "uv_constraints": {"$ref": "https://schemas.ghrah.invalid/toml-types-v1.json#/$defs/text"},
+        "env_inputs": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+          "uniqueItems": true
+        }
+      },
+      "dependentRequired": {"uv_constraints": ["source_inputs"], "env_inputs": ["source_inputs"]}
     },
     "tasks": {
       "type": "object",

@@ -35,6 +35,19 @@ path = "*.whl"
 
 声明 `build.depends_on` 的组件通过发行版构建取得依赖制品。工具链先校验直接依赖的交付目录，并通过 `GHRAH_BUILD_INPUTS` 提供只读 JSON 索引。索引按组件 ID 和制品 ID 返回本次构建的文件或目录路径。依赖交付记录的 SHA-256 写入 `dependency_manifests`，可随发布目录一起复核。
 
+## 增量构建输入
+
+用 `build.source_inputs` 登记源码输入。路径和匹配式相对源码仓根，目录包含其全部交付给任务的文件。构建时以该选区搭建临时源码快照，组件清单自动纳入选区。提交间的复用依据快照内容、工具、环境、交付目标和上游制品内容。
+
+```toml
+[build]
+source_inputs = ["probe/src", "probe/pyproject.toml", "pyproject.toml", "uv.lock"]
+uv_constraints = "build/uv-build-constraints.txt"
+env_inputs = ["PROBE_BUILD_FEATURE"]
+```
+
+源文件、随源码发布的服务 TOML、脚本、工作区配置和共享锁均应纳入选区。uv 组件使用 `uv_constraints` 固定构建后端及其依赖，工具链将约束文件加入选区。除已知构建工具配置外，任务所需的环境变量通过 `env_inputs` 显式转发并计入指纹。该声明面向受信构建脚本。缺少源码选区或 uv 构建约束时，发行版构建执行组件任务。
+
 发布前按当前解释器核对 wheel 的 Python 版本、ABI 和平台标签，并核验包内元数据和 `RECORD` 摘要。Schema 3 还会从原生二进制读取平台、架构与 Linux 链接属性。Linux 静态库使用包含目标文件的归档，动态制品须能从加载器或直接依赖确认 GNU 或 musl ABI。`node-script` 交付单个 `.mjs` 文件，源项目可以在构建时把多个模块打包到该文件。交付路径须可在 Windows 上表示，同一目录和文件在所有路径中使用一致的大小写。
 
 ## Schema 2 原型兼容

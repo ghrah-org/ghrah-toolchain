@@ -187,6 +187,12 @@ def load_component(path: Path, *, root: Path | None = None) -> Component:
             raise ManifestError(f"{path}:version: {exc}") from exc
     tasks, artifacts = data.get("tasks", {}), data["artifacts"]
     isolated = data["schema"] == 3
+    build = data.get("build", {})
+    for value in build.get("source_inputs", []):
+        relative_path(value, f"{path}:build.source_inputs")
+    if constraints := build.get("uv_constraints"):
+        relative_path(constraints, f"{path}:build.uv_constraints")
+        _within(root, constraints)
     order = _task_order(tasks, path, root, isolated=isolated)
     _check_artifacts(artifacts, tasks, path, root, isolated=isolated)
     _check_providers(data.get("providers", {}), artifacts, path)

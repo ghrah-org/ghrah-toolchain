@@ -96,6 +96,8 @@ ghrah build --repo /path/to/runtime --ref commit:COMMIT \
   --out /path/to/output/subject-project
 ```
 
+已登记源码输入的组件可跨提交复用。默认缓存位于 `GHRAH_HOME/.cache/component-build-v1`，用 `--cache-dir` 可指定其他目录。用 `--no-cache` 重新执行所有组件构建，适合与增量产物对照。每次发布都生成 `build-receipt.json`，包含逐组件的构建或复用判据、实际制品来源和本次选择的上游摘要。
+
 ## 安装、启动和管理发行版实例
 
 首次安装需要明确的运行时源码仓，可使用远程 URL 或已有本地路径：

@@ -369,9 +369,21 @@ def _cmd_build(args: argparse.Namespace) -> int:
         if not args.out or args.no_verify:
             raise ToolchainError("新版发行版构建需要 --out，并且必须验证产物")
         out_dir = Path(args.out).expanduser()
-        plan = build_distribution(repo, commit, args.distribution_manifest, out_dir)
+        cache = (
+            None
+            if args.no_cache
+            else Path(args.cache_dir).expanduser()
+            if args.cache_dir
+            else ghrah_root() / ".cache" / "component-build-v1"
+        )
+        plan = build_distribution(
+            repo, commit, args.distribution_manifest, out_dir, cache_dir=cache
+        )
         print(f"发行版构建完成: {plan['id']} {plan['version']} → {out_dir / 'runtime-plan.json'}")
+        print(f"增量构建回执: {out_dir / 'build-receipt.json'}")
         return 0
+    if args.no_cache or args.cache_dir:
+        raise ToolchainError("--no-cache 和 --cache-dir 仅用于新版发行版构建")
     if args.component_manifest is not None:
         from ghrah_toolchain.component_build import build_component
 
@@ -831,6 +843,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     build_source.add_argument("--component-manifest", help="所选提交中相对仓根的组件 TOML")
     build_source.add_argument("--distribution-manifest", help="所选提交中相对仓根的发行版 TOML")
+    build_cache = build.add_mutually_exclusive_group()
+    build_cache.add_argument("--cache-dir", help="新版发行版的本地组件制品缓存")
+    build_cache.add_argument("--no-cache", action="store_true", help="新版发行版强制全量构建")
     build.set_defaults(func=_cmd_build)
 
     dev = subparsers.add_parser("dev", help="构建本地代码并启动开发服务")

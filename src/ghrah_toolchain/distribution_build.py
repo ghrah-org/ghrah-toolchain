@@ -10,7 +10,19 @@ from pathlib import Path
 
 from ghrah_toolchain.build import _archive_source, _sha256_file, normalize_commit
 from ghrah_toolchain.component import load_component, relative_path
-from ghrah_toolchain.component_build import build_component, verify_component_artifacts
+from ghrah_toolchain.component_build import (
+    build_component,
+    build_snapshot,
+    prepare_tasks,
+    verify_component_artifacts,
+)
+from ghrah_toolchain.component_cache import (
+    ComponentCache,
+    artifact_digest,
+    build_environment,
+    build_fingerprint,
+    scope_snapshot,
+)
 from ghrah_toolchain.distribution import Distribution, load_distribution
 from ghrah_toolchain.errors import BuildError
 from ghrah_toolchain.manifest import _acyclic, _reference
@@ -54,13 +66,17 @@ def _sources(distribution: Distribution, repo: Path, commit: str, stage: Path, s
     return components, origins
 
 
-def build_distribution(repo: Path, ref: str, manifest: str, out: Path) -> dict:
+def build_distribution(
+    repo: Path, ref: str, manifest: str, out: Path, *, cache_dir: Path | None = None
+) -> dict:
     """构建所有已选组件，校验交付记录后发布运行描述及其相对路径。"""
     relative = relative_path(manifest, "发行版清单")
     commit = normalize_commit(repo, ref)
     out = out.parent.resolve() / out.name
     if out.exists() or out.is_symlink():
         raise BuildError(f"发行版交付目录已存在: {out}")
+    if cache_dir is not None and cache_dir.resolve().is_relative_to(out):
+        raise BuildError("组件缓存须位于发行版交付目录外")
     out.parent.mkdir(parents=True, exist_ok=True)
     with (
         tempfile.TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as temp,
@@ -80,25 +96,102 @@ def build_distribution(repo: Path, ref: str, manifest: str, out: Path) -> dict:
         release = stage / "release"
         output_dirs = {name: release / "components" / name for name in components}
         digests = {}
+        receipts = {}
+        cache = ComponentCache(cache_dir) if cache_dir is not None else None
+        binaries = {}
         for name in TopologicalSorter(dependencies).static_order():
             component = components[name]
             git_repo, sha = origins[name]
-            build_component(
-                git_repo,
-                sha,
-                component.path.relative_to(component.root).as_posix(),
-                output_dirs[name],
-                inputs={key: output_dirs[key] for key in dependencies[name]},
+            inputs = {key: output_dirs[key] for key in dependencies[name]}
+            upstream = {
+                key: {
+                    "manifest_sha256": digests[key],
+                    "artifacts_sha256": receipts[key]["artifacts_sha256"],
+                }
+                for key in inputs
+            }
+            directory = output_dirs[name]
+            record = None
+            key = None
+            reason = "unscoped-source"
+            build = component.data.get("build", {})
+            uses_uv = any(
+                task["backend"] == "uv" for task in component.data.get("tasks", {}).values()
             )
-            digests[name] = _sha256_file(output_dirs[name] / "manifest.json")
+            if build.get("source_inputs"):
+                scratch = stage / "build" / name
+                scratch.mkdir(parents=True)
+                directory.parent.mkdir(parents=True, exist_ok=True)
+                scoped, source_digest = scope_snapshot(component, scratch / "source")
+                environment = build_environment(scoped)
+                prepared = prepare_tasks(scoped, environment=environment)
+                if uses_uv and not build.get("uv_constraints"):
+                    reason = "unlocked-uv-build-dependencies"
+                else:
+                    key = build_fingerprint(
+                        scoped,
+                        source_digest,
+                        prepared[2],
+                        {key: data["artifacts_sha256"] for key, data in upstream.items()},
+                        environment,
+                        binaries,
+                    )
+                    reason = "cache-disabled"
+                    if cache is not None:
+                        record, reason = cache.materialize(key, name, directory)
+                action = "reuse" if record is not None else "build"
+                if record is None:
+                    record = build_snapshot(
+                        scoped,
+                        sha,
+                        directory,
+                        scratch,
+                        inputs=inputs,
+                        prepared=prepared,
+                        environment=environment,
+                    )
+                    if cache is not None and key is not None:
+                        cache.publish(key, name, directory, record)
+            else:
+                action = "build"
+                record = build_component(
+                    git_repo,
+                    sha,
+                    component.path.relative_to(component.root).as_posix(),
+                    directory,
+                    inputs=inputs,
+                )
+            digests[name] = _sha256_file(directory / "manifest.json")
+            receipts[name] = {
+                "action": action,
+                "reason": reason,
+                "fingerprint": key,
+                "requested_commit": sha,
+                "producer_commit": record["commit"],
+                "manifest_sha256": digests[name],
+                "artifacts_sha256": artifact_digest(directory, record),
+                "dependencies": upstream,
+            }
         deliveries = {}
         for name, directory in sorted(output_dirs.items()):
             if _sha256_file(directory / "manifest.json") != digests[name]:
                 raise BuildError(f"components.{name}: 依赖制品记录在构建中发生变化")
             deliveries[name] = (directory, verify_component_artifacts(directory))
+            if artifact_digest(*deliveries[name]) != receipts[name]["artifacts_sha256"]:
+                raise BuildError(f"components.{name}: 依赖制品在构建中发生变化")
         built = Distribution(distribution.path, distribution.data, components, deliveries)
         built.check()
         plan = assemble_runtime_plan(built, release, commit, digests)
+        (release / "build-receipt.json").write_text(
+            json.dumps(
+                {"schema": 1, "source_commit": commit, "components": receipts},
+                ensure_ascii=False,
+                sort_keys=True,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         (release / "runtime-plan.json").write_text(
             json.dumps(plan, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n",
             encoding="utf-8",

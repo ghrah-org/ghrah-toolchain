@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -31,9 +32,12 @@ from ghrah_toolchain.service import check_service_artifacts, load_service
 from ghrah_toolchain.wheel_artifact import verify_wheel
 
 _TOOL_VERSION = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+)+(?:[a-z]+\d+)?)")
+SOURCE_EPOCH = 315532800
 
 
-def _tool_versions(task: dict, cwd: Path, *, preflight: bool = False) -> dict[str, str | None]:
+def _tool_versions(
+    task: dict, cwd: Path, *, preflight: bool = False, environment: dict | None = None
+) -> dict[str, str | None]:
     tools = dict(task.get("tools", {}))
     backend = task["backend"]
     if backend in {"uv", "pnpm"}:
@@ -52,7 +56,7 @@ def _tool_versions(task: dict, cwd: Path, *, preflight: bool = False) -> dict[st
             versions[tool] = None
             continue
         prefix = pnpm_command() if tool == "pnpm" else [tool]
-        result = _run([*prefix, "--version"], cwd=cwd, check=False)
+        result = _run([*prefix, "--version"], cwd=cwd, check=False, env=environment)
         output = result.stdout or result.stderr
         match = _TOOL_VERSION.search(output) if not result.returncode else None
         version = match[1] if match else None
@@ -136,7 +140,10 @@ def _execute(component: Component) -> dict:
     }
 
 
-def _execute_isolated(component: Component, outputs: Path, inputs: Path) -> dict:
+def prepare_tasks(
+    component: Component, *, environment: dict | None = None
+) -> tuple[dict, dict, dict]:
+    """解析并预检组件的程序与工具版本。"""
     tasks = component.data.get("tasks", {})
     cwds = {
         name: _within(component.root, tasks[name].get("cwd", "."), directory=True)
@@ -150,22 +157,41 @@ def _execute_isolated(component: Component, outputs: Path, inputs: Path) -> dict
             programs[name] = _local_program(tasks[name], cwd, component.root)
             records[name] = {
                 "executed_as": name,
-                "tools": _tool_versions(tasks[name], cwd, preflight=True),
+                "tools": _tool_versions(tasks[name], cwd, preflight=True, environment=environment),
             }
         except (BuildError, OSError) as exc:
             failures.append(f"tasks.{name}: {exc}")
     if failures:
         raise BuildError("\n".join(failures))
+    return cwds, programs, records
+
+
+def _execute_isolated(
+    component: Component, outputs: Path, inputs: Path, prepared: tuple, environment: dict
+) -> dict:
+    tasks = component.data.get("tasks", {})
+    cwds, programs, records = prepared
     for name, cwd in cwds.items():
         task = tasks[name]
         output = outputs / name
         try:
             output.mkdir(parents=True)
+            command = _task_command(task, output, programs[name])
+            constraints = component.data.get("build", {}).get("uv_constraints")
+            if constraints and task["backend"] == "uv" and task["phase"] == "build":
+                command.extend(
+                    (
+                        "--build-constraints",
+                        str(component.root / constraints),
+                        "--python",
+                        sys.executable,
+                    )
+                )
             _run(
-                _task_command(task, output, programs[name]),
+                command,
                 cwd=cwd,
                 env={
-                    **os.environ,
+                    **environment,
                     "GHRAH_BUILD_OUTPUT": str(output),
                     "GHRAH_BUILD_INPUTS": str(inputs),
                 },
@@ -357,7 +383,9 @@ def verify_component_artifacts(out: Path) -> dict:
     return manifest
 
 
-def _build_inputs(component: Component, stage: Path, inputs: dict[str, Path]) -> tuple[Path, dict]:
+def _build_inputs(
+    component: Component, stage: Path, inputs: dict[str, Path], *, normalized: bool
+) -> tuple[Path, dict]:
     dependencies = set(component.data.get("build", {}).get("depends_on", []))
     if dependencies != inputs.keys():
         different = ", ".join(sorted(dependencies ^ inputs.keys()))
@@ -368,9 +396,15 @@ def _build_inputs(component: Component, stage: Path, inputs: dict[str, Path]) ->
         record = verify_component_artifacts(directory)
         if record["id"] != name or record.get("component_schema") != 3:
             raise BuildError(f"build.depends_on.{name}: 需要同名组件 Schema 3 的交付记录")
+        view = stage / "inputs" / name
+        shutil.copytree(directory, view, symlinks=True)
+        (view / "manifest.json").unlink()
+        if normalized:
+            for path in (view, *view.rglob("*")):
+                if not path.is_symlink():
+                    os.utime(path, (SOURCE_EPOCH, SOURCE_EPOCH))
         index[name] = {
-            key: str((directory / artifact["path"]).resolve())
-            for key, artifact in record["artifacts"].items()
+            key: str(view / artifact["path"]) for key, artifact in record["artifacts"].items()
         }
         hashes[name] = _sha256_file(directory / "manifest.json")
     path = stage / "build-inputs.json"
@@ -401,39 +435,74 @@ def build_component(
         except tarfile.TarError as exc:
             raise BuildError(f"无法安全解包源码 {commit}: {exc}") from exc
         component = load_component(source / rel, root=source)
-        manifest_digest = _sha256_file(component.path)
-        target = host_target()
-        outputs = stage / "task-outputs" if component.data["schema"] == 3 else None
-        dependency_hashes = {}
-        if outputs is None:
-            tasks = _execute(component)
-        else:
-            index, dependency_hashes = _build_inputs(component, stage, inputs or {})
-            tasks = _execute_isolated(component, outputs, index)
-        payload = stage / "output"
-        payload.mkdir()
-        manifest = {
-            "schema": 1,
-            "kind": "component",
-            "id": component.data["id"],
-            "version": component.data["version"],
-            "commit": commit,
-            "manifest_sha256": manifest_digest,
-            "target": target,
-            "tasks": tasks,
-            "artifacts": _collect(component, payload, target, outputs),
-            "providers": component.data.get("providers", {}),
-        }
-        if outputs is not None:
-            manifest["component_schema"] = 3
-            manifest["dependency_manifests"] = dependency_hashes
-        (payload / "manifest.json").write_text(
-            json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
-            encoding="utf-8",
+        environment = None
+        if component.data.get("build", {}).get("source_inputs"):
+            from ghrah_toolchain.component_cache import build_environment, scope_snapshot
+
+            component, _ = scope_snapshot(component, stage / "scoped")
+            environment = build_environment(component)
+        return build_snapshot(
+            component,
+            commit,
+            out,
+            stage,
+            inputs=inputs or {},
+            environment=environment,
         )
-        verify_component_artifacts(payload)
-        try:
-            payload.rename(out)
-        except OSError as exc:
-            raise BuildError(f"无法发布组件交付目录 {out}: {exc}") from exc
+
+
+def build_snapshot(
+    component: Component,
+    commit: str,
+    out: Path,
+    stage: Path,
+    *,
+    inputs: dict[str, Path],
+    prepared: tuple | None = None,
+    environment: dict | None = None,
+) -> dict:
+    """构建调用者独占的源码快照，并验证完整交付目录。"""
+    manifest_digest = _sha256_file(component.path)
+    target = host_target()
+    outputs = stage / "task-outputs" if component.data["schema"] == 3 else None
+    dependency_hashes = {}
+    if outputs is None:
+        tasks = _execute(component)
+    else:
+        index, dependency_hashes = _build_inputs(
+            component, stage, inputs, normalized=environment is not None
+        )
+        tasks = _execute_isolated(
+            component,
+            outputs,
+            index,
+            prepared or prepare_tasks(component, environment=environment),
+            dict(os.environ) if environment is None else environment,
+        )
+    payload = stage / "output"
+    payload.mkdir()
+    manifest = {
+        "schema": 1,
+        "kind": "component",
+        "id": component.data["id"],
+        "version": component.data["version"],
+        "commit": commit,
+        "manifest_sha256": manifest_digest,
+        "target": target,
+        "tasks": tasks,
+        "artifacts": _collect(component, payload, target, outputs),
+        "providers": component.data.get("providers", {}),
+    }
+    if outputs is not None:
+        manifest["component_schema"] = 3
+        manifest["dependency_manifests"] = dependency_hashes
+    (payload / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    verify_component_artifacts(payload)
+    try:
+        payload.rename(out)
+    except OSError as exc:
+        raise BuildError(f"无法发布组件交付目录 {out}: {exc}") from exc
     return manifest
