@@ -13,9 +13,43 @@
 
 **从源码仓库安装／更新需要系统 Git**，以及构建所需的 uv、pnpm 和 Node。Git 不需要成为所有用户命令的依赖：已安装实例的 start/stop/status/logs 直接使用安装产物。缺少 Git 时源码安装会给出提示，`self doctor` 可查看依赖路径；工具链不自动安装系统 Git。
 
-## 安装本工具链并安装九夏
+## 安装已验收的 v0.3.0 候选
 
-目前仅支持从源码开始。先克隆本仓库并安装依赖：
+Linux x86_64 的产品和工具链共用 [验收批次 48369066572](https://github.com/ghrah-org/ghrah-monorepo/actions/runs/48369066572)。从同一次运行下载 `release-toolchain`、`release-summary` 和所选的 `release-<发行版 ID>`。可选 ID 为 `full`、`subject-project`、`agent-room`、`subject-abilities`。通过网页下载时，将三个 ZIP 分别解到下列同名目录。使用已登录的 GitHub CLI 时可执行以下命令。
+
+```sh
+distro=subject-project
+gh run download 48369066572 -R ghrah-org/ghrah-monorepo \
+  -n release-toolchain -n release-summary -n "release-$distro" -D candidate
+summary=candidate/release-summary/release-summary.json
+tool=candidate/release-toolchain
+package="candidate/release-$distro"
+wheel=$(jq -er '.toolchain.wheel' "$summary")
+archive=$(jq -er --arg id "$distro" '.distributions[] | select(.id == $id) | .archive' "$summary")
+
+printf '%s  %s\n' "$(jq -er '.toolchain.wheel_sha256' "$summary")" "$tool/$wheel" \
+  "$(jq -er '.toolchain.requirements_sha256' "$summary")" "$tool/requirements.txt" \
+  "$(jq -er --arg id "$distro" '.distributions[] | select(.id == $id) | .archive_sha256' "$summary")" "$package/$archive" \
+  | sha256sum -c --strict
+
+uv venv --python 3.15.1 candidate/tool-env
+uv pip sync --python candidate/tool-env/bin/python --require-hashes "$tool/requirements.txt"
+uv pip install --python candidate/tool-env/bin/python --no-deps "$tool/$wheel"
+uv pip check --python candidate/tool-env/bin/python
+
+mkdir "candidate/$distro"
+tar -C "candidate/$distro" -xzf "$package/$archive"
+ghrah=candidate/tool-env/bin/ghrah
+"$ghrah" distro install "$distro" --release "candidate/$distro"
+"$ghrah" distro start "$distro"
+"$ghrah" distro status "$distro" --json
+```
+
+摘要检查失败时应停止安装。状态进入 `running` 后，访问 `data.addresses.observer`。使用 `"$ghrah" distro logs "$distro" --tail 100` 读取日志，使用 `"$ghrah" distro stop "$distro"` 停机。`full` 和 `agent-room` 首次启动需要在本机 Agentconf 中准备组件引用的模型端点。发行包安装还需要能够取得 `runtime-requirements.txt` 锁定的第三方依赖。Actions 候选制品按 GitHub 保留期限提供。
+
+## 从源码安装工具链用于开发
+
+先克隆本仓库并安装依赖。
 
 ```sh
 git clone https://github.com/ghrah-org/ghrah-toolchain
@@ -33,14 +67,7 @@ ghrah --version
 
 `uv run ghrah` 使用项目内 `.venv` 的解释器；在受限环境（沙箱、受控终端等）下它只能写工作区，写 `~/.ghrah` 会报 `Permission denied`——`dev` 起服失败时会直接给出这条提示。
 
-从远程仓库安装九夏（需系统 Git）：
-
-```sh
-ghrah distro install generic --from https://github.com/ghrah-org/ghrah-monorepo.git --ref branch:main
-ghrah distro start generic
-```
-
-本地源码仓同样可用：
+从源码构建的发布目录同样可以安装。
 
 ```sh
 ghrah distro install local --release /path/to/release
@@ -56,7 +83,7 @@ uv run python -m ghrah_toolchain --help
 ```
 distribution 为 `ghrah-toolchain`，Python import 为 `ghrah_toolchain`，正式 CLI 为 `ghrah`。
 
-需要写 `~/.ghrah` 的命令（`dev`／`install`／`start`）请使用上文 `uv tool install --editable .` 装好的 `ghrah`；`uv run ghrah` 的写入限制见「安装本工具链并安装九夏」。
+需要写 `~/.ghrah` 的命令（`dev`／`install`／`start`）请使用隔离环境中装好的 `ghrah`；`uv run ghrah` 的写入限制见上文开发安装说明。
 
 ## 检查源码组合
 
