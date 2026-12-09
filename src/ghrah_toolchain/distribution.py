@@ -60,10 +60,17 @@ def _setting_occupies(value: dict, pointer: tuple[str, ...]) -> bool:
 class Distribution:
     """发行版的离线校验视图，保留必须在构建后解析的引用。"""
 
-    def __init__(self, path: Path, data: dict, components: dict[str, Component]) -> None:
+    def __init__(
+        self,
+        path: Path,
+        data: dict,
+        components: dict[str, Component],
+        deliveries: dict[str, tuple[Path, dict]] | None = None,
+    ) -> None:
         self.path = path
         self.data = data
         self.components = components
+        self.deliveries = deliveries or {}
         self.services = data.get("services", {})
         self.templates = data.get("templates", {})
         self.instances = self.services | self.templates
@@ -91,17 +98,19 @@ class Distribution:
         label = f"{self.path}:{field}"
         name = ref["component"]
         _reference(self.data["components"], name, f"{label}.component")
-        if component := self.components.get(name):
-            if kind is None:
-                return _reference(component.data["artifacts"], ref["artifact"], f"{label}.artifact")
-            return check_artifact(
-                component.data["artifacts"],
-                ref["artifact"],
-                kind,
-                format_name,
-                f"{label}.artifact（{component.path}）",
-            )
-        return None
+        component = self.components.get(name)
+        if name in self.deliveries:
+            directory, record = self.deliveries[name]
+        elif component is not None:
+            directory, record = component.path, component.data
+        else:
+            return None
+        artifacts = record["artifacts"]
+        if kind is None:
+            return _reference(artifacts, ref["artifact"], f"{label}.artifact")
+        return check_artifact(
+            artifacts, ref["artifact"], kind, format_name, f"{label}.artifact（{directory}）"
+        )
 
     def _load_definitions(self) -> None:
         for name, instance in self.instances.items():
@@ -109,17 +118,24 @@ class Distribution:
             label = f"{prefix}.{name}.definition"
             reference = {"component": instance["component"], "artifact": instance["definition"]}
             artifact = self._artifact(reference, "assets", "ghrah-service", label)
-            if artifact is None or "task" in artifact:
+            if artifact is None:
                 continue
-            component = self.components[instance["component"]]
-            matches = sorted(component.root.glob(artifact["path"]))
+            if instance["component"] in self.deliveries:
+                root, record = self.deliveries[instance["component"]]
+                matches = [root / artifact["path"]]
+            else:
+                if "task" in artifact:
+                    continue
+                component = self.components[instance["component"]]
+                root, record = component.root, component.data
+                matches = sorted(root.glob(artifact["path"]))
             if len(matches) != 1 or not matches[0].is_file():
-                raise ManifestError(f"{self.path}:{label}: {component.path} 须提供单个服务 TOML")
+                raise ManifestError(f"{self.path}:{label}: {root} 须提供单个服务 TOML")
             path = matches[0].resolve()
-            if not path.is_relative_to(component.root):
+            if not path.is_relative_to(root):
                 raise ManifestError(f"{self.path}:{label}: 服务定义路径越界 {matches[0]}")
             definition = load_service(matches[0])
-            check_service_artifacts(definition, component.data["artifacts"], str(matches[0]))
+            check_service_artifacts(definition, record["artifacts"], str(matches[0]))
             self.definitions[name] = definition
             self.definition_paths[name] = matches[0]
 
@@ -275,9 +291,12 @@ class Distribution:
                         raise ManifestError(f"{label_with_target}: 导入与导出契约不一致")
                     check_actions(imports[slot]["actions"], export["actions"], label_with_target)
                     for action in imports[slot]["actions"]:
-                        self._automatic_access.setdefault((key, target, action), set()).add(
-                            export["scheme"]
-                        )
+                        self._grant(key, target, action, export["scheme"], f"imports.{key}.{slot}")
+
+    def _grant(self, caller: str, target: str, action: str, scheme: str, source: str) -> None:
+        self._automatic_access.setdefault((caller, target, action), {}).setdefault(
+            scheme, set()
+        ).add(source)
 
     def _requires(self, key: str, target: str) -> bool:
         pending = list(self._dependencies[key])
@@ -313,8 +332,12 @@ class Distribution:
                 scheme = self.definitions[target]["schemes"][register["scheme"]]
                 if scheme["contract"] != OBSERVER or "register" not in scheme["actions"]:
                     raise ManifestError(f"{label}.register_binding: 绑定须提供 Observer register")
-                self._automatic_access.setdefault((publisher, target, "register"), set()).add(
-                    register["scheme"]
+                self._grant(
+                    publisher,
+                    target,
+                    "register",
+                    register["scheme"],
+                    f"integrations.observer.{publisher}.register_binding",
                 )
             if "binding" in integration:
                 binding = _reference(
@@ -345,10 +368,14 @@ class Distribution:
                 }
                 if node in nodes or len(route_keys) != len(published) or routes & route_keys:
                     raise ManifestError(f"{label}: Observer 节点或路由重复")
-                for route in published.values():
+                for route_name, route in published.items():
                     for action in route_actions(route):
-                        self._automatic_access.setdefault((target, publisher, action), set()).add(
-                            feature["scheme"]
+                        self._grant(
+                            target,
+                            publisher,
+                            action,
+                            feature["scheme"],
+                            f"integrations.observer.{publisher}.routes.{route_name}",
                         )
                 nodes.add(node)
                 routes.update(route_keys)
@@ -426,7 +453,7 @@ class Distribution:
         self._load_definitions()
         self._check_graph()
         self._check_bootstrap()
-        self._automatic_access: dict[tuple[str, str, str], set[str]] = {}
+        self._automatic_access: dict[tuple[str, str, str], dict[str, set[str]]] = {}
         self._check_imports()
         self._check_observer()
         explicit = set()
@@ -449,19 +476,40 @@ class Distribution:
                 for name, s in self.definitions[target]["schemes"].items()
                 if action in s["actions"]
             }
-            if affected - schemes and key not in explicit:
-                missing = ", ".join(sorted(affected - schemes))
+            if affected - schemes.keys() and key not in explicit:
+                missing = ", ".join(sorted(affected - schemes.keys()))
                 raise ManifestError(
                     f"{self.path}:access: {caller} → {self.definition_paths[target]} "
                     f"的动作 {action!r} 还会授予 Scheme {missing}"
                 )
         self._check_settings()
 
+    def access(self) -> list[dict]:
+        """合并显式授权和已经核验的导入、Observer 授权，保留来源。"""
+        rules: dict[tuple[str, str], dict[str, set[str]]] = {}
+        for (caller, target, action), schemes in self._automatic_access.items():
+            sources = rules.setdefault((caller, target), {}).setdefault(action, set())
+            for fields in schemes.values():
+                sources.update(fields)
+        for index, grant in enumerate(self.data.get("access", [])):
+            key = (grant["subject"], grant["resource"])
+            for action in grant["actions"]:
+                rules.setdefault(key, {}).setdefault(action, set()).add(f"access.{index}")
+        return [
+            {
+                "subject": caller,
+                "resource": target,
+                "actions": sorted(actions),
+                "sources": {action: sorted(sources) for action, sources in sorted(actions.items())},
+            }
+            for (caller, target), actions in sorted(rules.items())
+        ]
 
-def load_distribution(path: Path) -> Distribution:
+
+def load_distribution(path: Path, *, root: Path | None = None) -> Distribution:
     """读取发行版 Schema 2，并在不拉取 Git 依赖的条件下校验本地声明。"""
     path = path.expanduser().absolute()
-    root = source_root(path).resolve()
+    root = (root or source_root(path)).resolve()
     path = path.resolve()
     if not path.is_relative_to(root):
         raise ManifestError(f"{path}: 发行版清单路径越界")

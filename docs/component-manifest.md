@@ -33,7 +33,7 @@ task = "wheel"
 path = "*.whl"
 ```
 
-独立构建适用于能够单独交付的组件。声明 `build.depends_on` 的组件需要发行版构建提供依赖制品，当前离线检查会保留这些声明。
+声明 `build.depends_on` 的组件通过发行版构建取得依赖制品。工具链先校验直接依赖的交付目录，并通过 `GHRAH_BUILD_INPUTS` 提供只读 JSON 索引。索引按组件 ID 和制品 ID 返回本次构建的文件或目录路径。依赖交付记录的 SHA-256 写入 `dependency_manifests`，可随发布目录一起复核。
 
 发布前按当前解释器核对 wheel 的 Python 版本、ABI 和平台标签，并核验包内元数据和 `RECORD` 摘要。Schema 3 还会从原生二进制读取平台、架构与 Linux 链接属性。Linux 静态库使用包含目标文件的归档，动态制品须能从加载器或直接依赖确认 GNU 或 musl ABI。`node-script` 交付单个 `.mjs` 文件，源项目可以在构建时把多个模块打包到该文件。交付路径须可在 Windows 上表示，同一目录和文件在所有路径中使用一致的大小写。
 

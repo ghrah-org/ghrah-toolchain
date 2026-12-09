@@ -363,6 +363,15 @@ def _cmd_build(args: argparse.Namespace) -> int:
         raise ToolchainError(f"源码仓库路径不存在: {repo}")
     source = RefSource.parse(args.ref)
     commit = RuntimeRefManager()._resolve_candidate(source, fetch=False, repo=repo)  # noqa: SLF001
+    if args.distribution_manifest is not None:
+        from ghrah_toolchain.distribution_build import build_distribution
+
+        if not args.out or args.no_verify:
+            raise ToolchainError("新版发行版构建需要 --out，并且必须验证产物")
+        out_dir = Path(args.out).expanduser()
+        plan = build_distribution(repo, commit, args.distribution_manifest, out_dir)
+        print(f"发行版构建完成: {plan['id']} {plan['version']} → {out_dir / 'runtime-plan.json'}")
+        return 0
     if args.component_manifest is not None:
         from ghrah_toolchain.component_build import build_component
 
@@ -821,6 +830,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="发行版名（不是实例名；省略时使用 ghrah.toml 的 workspace.default_distro）",
     )
     build_source.add_argument("--component-manifest", help="所选提交中相对仓根的组件 TOML")
+    build_source.add_argument("--distribution-manifest", help="所选提交中相对仓根的发行版 TOML")
     build.set_defaults(func=_cmd_build)
 
     dev = subparsers.add_parser("dev", help="构建本地代码并启动开发服务")

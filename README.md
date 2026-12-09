@@ -80,12 +80,20 @@ ghrah check --service-manifest ./services/names.toml
 ghrah check --distribution-manifest ./distribution.toml --json
 ```
 
-组件使用 Schema 3，服务使用 Schema 1，发行版使用 Schema 2。发行版校验读取本地组件和随源码交付的服务定义。远端固定提交和构建生成的服务定义会在 `metadata` 中列为待解析引用。新版发行版入口当前用于 `check` 和 `metadata`。
+组件使用 Schema 3，服务使用 Schema 1，发行版使用 Schema 2。发行版的离线校验读取本地组件和随源码交付的服务定义。远端固定提交和构建生成的服务定义会在 `metadata` 中列为待解析引用，实际构建时解析并核验这些引用。
 
 独立组件可从固定提交构建，支持组件 Schema 2 原型和新版 Schema 3。构建成功后发布带摘要的制品目录。 [组件清单与构建](docs/component-manifest.md)
 
 ```sh
 ghrah build --repo . --ref commit:HEAD --component-manifest component.toml --out ./dist/component
+```
+
+新版发行版生成 `runtime-plan.json` 和它引用的组件交付目录。构建按跨组件依赖排序，任务从 `GHRAH_BUILD_INPUTS` 指定的索引读取已核验的依赖制品。启用新版运行描述的 Init 可以用 `--runtime-plan` 启动交付目录。安装代和具名实例管理继续沿用现有入口。
+
+```sh
+ghrah build --repo /path/to/runtime --ref commit:COMMIT \
+  --distribution-manifest examples/subject-project-v2/distribution.toml \
+  --out /path/to/output/subject-project
 ```
 
 ## 安装、启动和管理发行版实例

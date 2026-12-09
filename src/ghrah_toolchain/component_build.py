@@ -136,7 +136,7 @@ def _execute(component: Component) -> dict:
     }
 
 
-def _execute_isolated(component: Component, outputs: Path) -> dict:
+def _execute_isolated(component: Component, outputs: Path, inputs: Path) -> dict:
     tasks = component.data.get("tasks", {})
     cwds = {
         name: _within(component.root, tasks[name].get("cwd", "."), directory=True)
@@ -164,7 +164,11 @@ def _execute_isolated(component: Component, outputs: Path) -> dict:
             _run(
                 _task_command(task, output, programs[name]),
                 cwd=cwd,
-                env={**os.environ, "GHRAH_BUILD_OUTPUT": str(output)},
+                env={
+                    **os.environ,
+                    "GHRAH_BUILD_OUTPUT": str(output),
+                    "GHRAH_BUILD_INPUTS": str(inputs),
+                },
             )
         except (BuildError, OSError) as exc:
             raise BuildError(f"tasks.{name} ({task['phase']}): {exc}") from exc
@@ -353,7 +357,36 @@ def verify_component_artifacts(out: Path) -> dict:
     return manifest
 
 
-def build_component(repo: Path, ref: str, manifest_path: str, out: Path) -> dict:
+def _build_inputs(component: Component, stage: Path, inputs: dict[str, Path]) -> tuple[Path, dict]:
+    dependencies = set(component.data.get("build", {}).get("depends_on", []))
+    if dependencies != inputs.keys():
+        different = ", ".join(sorted(dependencies ^ inputs.keys()))
+        raise BuildError(f"build.depends_on: 缺少或多提供组件制品: {different}")
+    index = {}
+    hashes = {}
+    for name, directory in sorted(inputs.items()):
+        record = verify_component_artifacts(directory)
+        if record["id"] != name or record.get("component_schema") != 3:
+            raise BuildError(f"build.depends_on.{name}: 需要同名组件 Schema 3 的交付记录")
+        index[name] = {
+            key: str((directory / artifact["path"]).resolve())
+            for key, artifact in record["artifacts"].items()
+        }
+        hashes[name] = _sha256_file(directory / "manifest.json")
+    path = stage / "build-inputs.json"
+    path.write_text(json.dumps(index, sort_keys=True) + "\n", encoding="utf-8")
+    path.chmod(0o444)
+    return path, hashes
+
+
+def build_component(
+    repo: Path,
+    ref: str,
+    manifest_path: str,
+    out: Path,
+    *,
+    inputs: dict[str, Path] | None = None,
+) -> dict:
     """从固定 Git 提交构建一个组件，成功后原子发布目录。"""
     rel = relative_path(manifest_path, "组件清单")
     commit = normalize_commit(repo, ref)
@@ -368,14 +401,15 @@ def build_component(repo: Path, ref: str, manifest_path: str, out: Path) -> dict
         except tarfile.TarError as exc:
             raise BuildError(f"无法安全解包源码 {commit}: {exc}") from exc
         component = load_component(source / rel, root=source)
-        if dependencies := component.data.get("build", {}).get("depends_on", []):
-            raise BuildError(
-                f"build.depends_on: 独立构建缺少已核验的组件制品: {', '.join(dependencies)}"
-            )
         manifest_digest = _sha256_file(component.path)
         target = host_target()
         outputs = stage / "task-outputs" if component.data["schema"] == 3 else None
-        tasks = _execute(component) if outputs is None else _execute_isolated(component, outputs)
+        dependency_hashes = {}
+        if outputs is None:
+            tasks = _execute(component)
+        else:
+            index, dependency_hashes = _build_inputs(component, stage, inputs or {})
+            tasks = _execute_isolated(component, outputs, index)
         payload = stage / "output"
         payload.mkdir()
         manifest = {
@@ -392,6 +426,7 @@ def build_component(repo: Path, ref: str, manifest_path: str, out: Path) -> dict
         }
         if outputs is not None:
             manifest["component_schema"] = 3
+            manifest["dependency_manifests"] = dependency_hashes
         (payload / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
             encoding="utf-8",

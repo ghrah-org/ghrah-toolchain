@@ -716,3 +716,53 @@ schemes.probe = { contract = "example.probe/v1", actions = ["ready"] }
         with pytest.raises(BuildError, match=r"Node 服务入口必须是单个 \.mjs 文件"):
             build_component(repo, commit, "component.toml", out)
         assert not out.exists()
+
+
+def test_v3_consumes_only_verified_component_inputs(repo, tmp_path):
+    upstream = HEADER_V3.replace('"probe"', '"upstream"') + ASSET
+    build_script = """
+import json
+import os
+from pathlib import Path
+
+index = json.loads(Path(os.environ["GHRAH_BUILD_INPUTS"]).read_text())
+source = Path(index["upstream"]["asset"]).read_text()
+(Path(os.environ["GHRAH_BUILD_OUTPUT"]) / "product").write_text(source.upper())
+"""
+    manifest = f"""
+[build]
+depends_on = ["upstream"]
+
+[tasks.build]
+phase = "build"
+backend = "command"
+argv = [{json.dumps(Path(sys.executable).name)}, "build-input.py"]
+
+[artifacts.product]
+kind = "assets"
+path = "product"
+task = "build"
+"""
+    commit = _commit(
+        repo,
+        manifest,
+        header=HEADER_V3,
+        payload="verified input",
+        **{"upstream.toml": upstream, "build-input.py": build_script},
+    )
+    dependency = tmp_path / "upstream"
+    result = build_component(repo, commit, "upstream.toml", dependency)
+    out = tmp_path / "dependent"
+    with pytest.raises(BuildError, match="build.depends_on.*upstream"):
+        build_component(repo, commit, "component.toml", out)
+    produced = build_component(repo, commit, "component.toml", out, inputs={"upstream": dependency})
+    assert (out / produced["artifacts"]["product"]["path"]).read_text() == "VERIFIED INPUT"
+    assert produced["dependency_manifests"] == {
+        "upstream": sha256((dependency / "manifest.json").read_bytes()).hexdigest()
+    }
+    (dependency / result["artifacts"]["asset"]["path"]).write_text("tampered")
+    with pytest.raises(BuildError, match="artifacts.asset.*制品内容"):
+        build_component(
+            repo, commit, "component.toml", tmp_path / "rejected", inputs={"upstream": dependency}
+        )
+    assert not (tmp_path / "rejected").exists()
