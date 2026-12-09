@@ -332,7 +332,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     from ghrah_toolchain.instances import instance_status
 
     name = _instance_name(args)
-    state = instance_status(name)
+    state = instance_status(name, live=True)
     layout = DistroLayout(resolve_distro_root(name))
     entry = None
     try:

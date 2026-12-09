@@ -343,6 +343,14 @@ class Distribution:
                 f"{label}.register_binding",
             )
             if target in self.definitions:
+                lifecycle = {
+                    action
+                    for contract in self.definitions[target]["schemes"].values()
+                    if contract["contract"] == LIFECYCLE
+                    for action in contract["actions"]
+                }
+                if not {"admit", "withdraw"} <= lifecycle:
+                    raise ManifestError(f"{label}.target: Observer 缺少接纳与撤回动作")
                 scheme = self.definitions[target]["schemes"][register["scheme"]]
                 if scheme["contract"] != OBSERVER or "register" not in scheme["actions"]:
                     raise ManifestError(f"{label}.register_binding: 绑定须提供 Observer register")

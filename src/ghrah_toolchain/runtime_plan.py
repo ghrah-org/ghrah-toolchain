@@ -60,10 +60,6 @@ def _service_plan(distribution: Distribution, key: str, root: Path) -> dict:
     choice = distribution.instances[key]
     definition = distribution.definitions[key]
     label = f"{distribution.path}:services.{key}"
-    if definition.get("restart", {}).get("policy") == "on-failure":
-        raise BuildError(f"{label}.restart: 目标 Init 尚未提供 on-failure 恢复")
-    if "start_timeout_ms" in definition.get("lifecycle", {}):
-        raise BuildError(f"{label}.lifecycle.start_timeout_ms: 目标 Init 尚未提供服务启动期限")
     entry = dict(definition["entry"])
     component = choice["component"]
     entry_file = _artifact(distribution, component, entry.pop("artifact"))
@@ -129,6 +125,7 @@ def _service_plan(distribution: Distribution, key: str, root: Path) -> dict:
         "settings": distribution.data.get("settings", {}).get(key, {}),
         "configuration": configuration,
         "projections": sorted(projections, key=lambda item: item["to"]),
+        **{field: definition[field] for field in ("lifecycle", "restart") if field in definition},
         **(
             {"python_caller_ipc": choice["python_caller_ipc"]}
             if "python_caller_ipc" in choice
@@ -137,13 +134,57 @@ def _service_plan(distribution: Distribution, key: str, root: Path) -> dict:
     }
 
 
+def _observer_plan(distribution: Distribution, root: Path) -> dict:
+    publications = {}
+    for publisher, choice in sorted(
+        distribution.data.get("integrations", {}).get("observer", {}).items()
+    ):
+        feature = distribution.definitions[publisher]["observer"][choice["feature"]]
+        assets = _artifact(
+            distribution, choice["assets"]["component"], choice["assets"]["artifact"]
+        )
+        asset = assets / feature["module"]
+        if not assets.is_dir() or not asset.is_file() or asset.resolve().parent != assets.resolve():
+            raise BuildError(f"{publisher}: 核定 Observer 资源不存在或越界：{feature['module']}")
+        descriptor = {
+            "component": publisher,
+            "node": feature["node"],
+            "module": feature["module"],
+            "slots": feature.get("slots", []),
+            "routes": [route for _, route in sorted(feature.get("routes", {}).items())],
+        }
+        if "binding" in choice:
+            mount = distribution.services[publisher]["bindings"][choice["binding"]]["path"]
+            resource = feature.get("resource", "/")
+            descriptor["target"] = mount if resource == "/" else mount.rstrip("/") + resource
+        publications[publisher] = {
+            "target": choice["target"],
+            "binding": choice["register_binding"],
+            "assets": assets.relative_to(root).as_posix(),
+            "descriptor": descriptor,
+            **({"placement": choice["placement"]} if "placement" in choice else {}),
+        }
+    return publications
+
+
+def _startup_budget(services: dict) -> int:
+    # Init 逐个启动服务。覆盖可把任一普通服务选入开机图，因此按许可目录计算上界。
+    budget = 30_000
+    for service in services.values():
+        lifecycle = service.get("lifecycle", {})
+        restart = service.get("restart", {})
+        timeout = lifecycle.get("start_timeout_ms", 30_000)
+        attempts = restart.get("max_attempts", 3) if restart.get("policy") == "on-failure" else 0
+        budget += (attempts + 1) * (timeout + 12_000)
+        budget += attempts * restart.get("delay_ms", 1000)
+    return budget
+
+
 def assemble_runtime_plan(
     distribution: Distribution, root: Path, commit: str, digests: dict[str, str]
 ) -> dict:
     """核对目标可用能力并输出只包含代内路径的运行描述。"""
     data = distribution.data
-    if data.get("integrations", {}).get("observer"):
-        raise BuildError("integrations.observer: 目标 Init 尚未提供 publish_ui 和恢复登记")
     system = dict(data["system"])
     if names := system.get("names"):
         actions = distribution.definitions[names]["schemes"]["ns"]["actions"]
@@ -179,6 +220,20 @@ def assemble_runtime_plan(
         raise BuildError(f"无法选择正式服务管理器引导制品：{exc}") from exc
     _wheel(root / system["manager"], MANAGER_MODULE, bootstrap=MANAGER)
     _wheel(root / system["kernel"], "ghrah_kernel", bootstrap="ghrah-kernel")
+    services = {key: _service_plan(distribution, key, root) for key in distribution.services}
+    templates = {key: _service_plan(distribution, key, root) for key in distribution.templates}
+    publications = _observer_plan(distribution, root)
+    recovery = any(
+        {"lifecycle", "restart"} & service.keys() for service in (services | templates).values()
+    )
+    if recovery or publications:
+        with ZipFile(root / system["manager"]) as wheel:
+            files = set(wheel.namelist())
+        if recovery and f"{MANAGER_MODULE}/recovery.py" not in files:
+            raise BuildError("引导 wheel 缺少服务启动期限和自动恢复能力")
+        if publications and f"{MANAGER_MODULE}/observer_publication.py" not in files:
+            raise BuildError("引导 wheel 缺少 Observer 登记和恢复能力")
+        system["startup_timeout_ms"] = _startup_budget(services)
     return {
         "kind": "runtime-plan",
         "schema": 2,
@@ -196,10 +251,9 @@ def assemble_runtime_plan(
         },
         "wheels": selected_wheels,
         "boot": sorted(data["boot"]["enabled"]),
-        "services": {key: _service_plan(distribution, key, root) for key in distribution.services},
-        "templates": {
-            key: _service_plan(distribution, key, root) for key in distribution.templates
-        },
+        "services": services,
+        "templates": templates,
         "access": distribution.access(),
+        **({"observer_publications": publications} if publications else {}),
         **({"project_agents": data["project_agents"]} if "project_agents" in data else {}),
     }

@@ -76,6 +76,9 @@ def _plan(root: Path) -> dict:
             or not re.fullmatch(r"3\.\d+\.\d+", plan["system"]["python"])
         ):
             raise ValueError("需要正式的 runtime-plan Schema 2，请重新构建发行版")
+        startup_timeout = plan["system"].get("startup_timeout_ms", 30_000)
+        if type(startup_timeout) is not int or startup_timeout <= 0:
+            raise ValueError("无效的安装代引导期限")
         return plan
     except (OSError, ValueError, TypeError, KeyError) as exc:
         raise ToolchainError(f"{path}: 无法读取运行描述: {exc}") from exc
@@ -409,7 +412,8 @@ async def run_init_generation(
         loop.add_signal_handler(signum, stop.set)
     try:
         verify_generation_plan(target.tree, info)
-        module = _init_module(_plan(target.tree))
+        plan = _plan(target.tree)
+        module = _init_module(plan)
         data = _data_root(target.layout, target.distro_toml)
         data.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="ghrah-ctl-") as control:
@@ -438,7 +442,7 @@ async def run_init_generation(
             assert process.stdout is not None
             request = asyncio.create_task(stop.wait())
             watchers.add(request)
-            deadline = loop.time() + 30
+            deadline = loop.time() + plan["system"].get("startup_timeout_ms", 30_000) / 1000
             draining = False
             while True:
                 read = asyncio.create_task(process.stdout.readline())

@@ -8,7 +8,7 @@ from pathlib import Path
 from ghrah_toolchain.errors import ToolchainError
 
 
-def request_service(path: Path, action: str, service: str | None) -> dict:
+def request_service(path: Path, action: str, service: str | None, *, timeout: float = 15) -> dict:
     """用协议 v2 操作可信运行记录指向的套接字。"""
     if not path.is_absolute() or path.is_symlink() or not path.is_socket():
         raise ToolchainError("服务管理套接字不可用")
@@ -16,7 +16,7 @@ def request_service(path: Path, action: str, service: str | None) -> dict:
     if service is not None:
         request["service"] = service
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(15)
+        connection.settimeout(timeout)
         connection.connect(str(path))
         connection.sendall(json.dumps(request).encode() + b"\n")
         with connection.makefile("rb") as stream:

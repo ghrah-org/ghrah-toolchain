@@ -115,7 +115,19 @@ def _process(record: dict[str, Any]) -> psutil.Process | None:
         raise ToolchainError("无法核对实例进程身份，拒绝继续操作") from exc
 
 
-def instance_status(name: str) -> dict[str, Any]:
+def _live_services(init: dict) -> dict | None:
+    from ghrah_toolchain.service_control import request_service
+
+    endpoint = init.get("control_socket")
+    if not isinstance(endpoint, str):
+        return None
+    try:
+        return request_service(Path(endpoint), "status", None, timeout=1)
+    except OSError, ValueError, ToolchainError:
+        return None
+
+
+def instance_status(name: str, *, live: bool = False) -> dict[str, Any]:
     """读取具名实例状态，不更改源配置或发起运行。"""
     root = resolve_distro_root(name)
     if not root.is_dir():
@@ -128,6 +140,10 @@ def instance_status(name: str) -> dict[str, Any]:
     state = record["state"]
     if state in _ACTIVE and _process(record) is None:
         state = "failed" if state != "stopping" else "stopped"
+    init = record.get("init") if state == "running" else None
+    if live and init is not None:
+        current = _live_services(init)
+        init = {**init, "services": current or {}, "live": current is not None}
     return {
         "name": name,
         "state": state,
@@ -135,7 +151,7 @@ def instance_status(name: str) -> dict[str, Any]:
         "generation": record["generation"],
         "log": str(root / "logs" / f"{record['token']}.log"),
         "error": record.get("error"),
-        **({"init": record["init"]} if "init" in record and state == "running" else {}),
+        **({"init": init} if init is not None else {}),
     }
 
 
@@ -367,6 +383,14 @@ def stop_instance(name: str, *, timeout: float = 15.0) -> int:
                     "请人工核查后处理"
                 )
             return 0
+        if (init := record.get("init")) and (current := _live_services(init)) is not None:
+            active = {
+                key: service
+                for key, service in current.items()
+                if service.get("details", {}).get("observer_url")
+            }
+            # 等待恢复中的网关可能没有活动地址，仍保留最后一次可核对的监听。
+            init["services"].update(active)
         record["state"] = "stopping"
         _write(root, record)
         try:
