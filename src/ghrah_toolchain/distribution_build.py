@@ -27,6 +27,14 @@ from ghrah_toolchain.component_cache import (
 from ghrah_toolchain.distribution import Distribution, load_distribution
 from ghrah_toolchain.errors import BuildError
 from ghrah_toolchain.manifest import _acyclic, _reference
+from ghrah_toolchain.release_output import (
+    PINS,
+    PLAN,
+    RECEIPT,
+    lock_release,
+    publish_release,
+    validate_replacement,
+)
 from ghrah_toolchain.repository import RemoteRepository, RepositorySource
 from ghrah_toolchain.runtime_plan import assemble_runtime_plan
 
@@ -75,18 +83,18 @@ def build_distribution(
     relative = relative_path(manifest, "发行版清单")
     commit = normalize_commit(repo, ref)
     out = out.parent.resolve() / out.name
-    if out.exists() or out.is_symlink():
-        raise BuildError(f"发行版交付目录已存在: {out}")
     if cache_dir is not None and cache_dir.resolve().is_relative_to(out):
         raise BuildError("组件缓存须位于发行版交付目录外")
     out.parent.mkdir(parents=True, exist_ok=True)
     with (
+        lock_release(out),
         tempfile.TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as temp,
         ExitStack() as stack,
     ):
         stage = Path(temp)
         source = _snapshot(repo, commit, stage / "local")
         distribution = load_distribution(source / relative, root=source)
+        validate_replacement(out, distribution.data["id"])
         components, origins = _sources(distribution, repo, commit, stage, stack)
         dependencies = {}
         for name, component in sorted(components.items()):
@@ -202,8 +210,8 @@ def build_distribution(
                 ],
                 cwd=source,
             )
-            (release / "runtime-requirements.txt").write_text(exported.stdout, encoding="utf-8")
-        (release / "build-receipt.json").write_text(
+            (release / PINS).write_text(exported.stdout, encoding="utf-8")
+        (release / RECEIPT).write_text(
             json.dumps(
                 {"schema": 1, "source_commit": commit, "components": receipts},
                 ensure_ascii=False,
@@ -213,12 +221,12 @@ def build_distribution(
             + "\n",
             encoding="utf-8",
         )
-        (release / "runtime-plan.json").write_text(
+        (release / PLAN).write_text(
             json.dumps(plan, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n",
             encoding="utf-8",
         )
         try:
-            release.rename(out)
+            publish_release(release, out)
         except OSError as exc:
             raise BuildError(f"无法发布发行版交付目录 {out}: {exc}") from exc
     return plan

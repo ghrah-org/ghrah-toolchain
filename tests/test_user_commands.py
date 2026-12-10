@@ -12,11 +12,13 @@ from pathlib import Path
 import psutil
 import pytest
 import test_install_packages as install_support
-from formal_generation_fixture import generation, write_plan
+from formal_generation_fixture import write_plan
 
 from ghrah_toolchain.cli import _build_parser, _service_argv, main
 from ghrah_toolchain.errors import RuntimeRefError
+from ghrah_toolchain.init_generation import PINS, PLAN
 from ghrah_toolchain.layout import BootToml
+from ghrah_toolchain.materialize import FINGERPRINT_NAME, GENERATION_TOML, generation_fingerprint
 from ghrah_toolchain.runtime_ref import RuntimeRefManager, _lock_is_stale
 
 home = install_support.home
@@ -47,7 +49,11 @@ def releases(tmp_path, monkeypatch):
 
     def prepare(layout, source, spec, requirements, config):
         target = layout.generations / spec.gen_id()
-        generation(target, spec.base_commit)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / PLAN).write_bytes((source / PLAN).read_bytes())
+        (target / PINS).write_bytes(requirements)
+        (target / GENERATION_TOML).write_text(spec.canonical_content())
+        (target / FINGERPRINT_NAME).write_text(generation_fingerprint(spec) + "\n")
         return target
 
     monkeypatch.setattr("ghrah_toolchain.init_generation._prepare", prepare)
@@ -78,6 +84,32 @@ def test_install_check_update_and_config_workflow(home, releases, capsys):
     status = json.loads(capsys.readouterr().out)["data"]
     assert status["installation"]["commit"] == "b" * 40
     assert status["state"] == "stopped" and status["health"] == "not-probed"
+
+
+def test_install_current_release_reuses_the_running_generation(home, releases, capsys, monkeypatch):
+    release, _ = releases
+    argv = ["distro", "install", "demo", "--release", str(release), "--json"]
+    assert main(argv) == 0
+    first = json.loads(capsys.readouterr().out)["data"]
+    root = home / "demo"
+    session = {
+        "schema": 1,
+        "token": "a" * 32,
+        "pid": os.getpid(),
+        "created": psutil.Process().create_time(),
+        "state": "running",
+        "generation": first["generation"],
+    }
+    (root / ".session.json").write_text(json.dumps(session))
+    monkeypatch.setattr(
+        "ghrah_toolchain.init_generation._prepare",
+        lambda *args: pytest.fail("重复安装不应重新物化当前代"),
+    )
+    assert main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["data"] == first
+    assert json.loads((root / ".session.json").read_text()) == session
+    assert len(list((root / "generations").iterdir())) == 1
+    assert not (root / "snapshots").exists()
 
 
 @pytest.mark.parametrize("invocation", ["install", "create"])

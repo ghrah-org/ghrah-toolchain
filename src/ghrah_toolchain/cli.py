@@ -640,7 +640,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "默认 latest",
     )
     build.add_argument(
-        "--out", help="构建结果的保存目录（默认 <repo>/dist/toolchain/<提交编号前7位>/）"
+        "--out",
+        help="构建结果的保存目录（新版发行版可重用同名交付目录；"
+        "旧版默认 <repo>/dist/toolchain/<提交编号前7位>/）",
     )
     build.add_argument(
         "--no-verify",

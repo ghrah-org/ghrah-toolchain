@@ -16,6 +16,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -46,6 +47,7 @@ from ghrah_toolchain.materialize import (
     generation_fingerprint,
     read_generation,
 )
+from ghrah_toolchain.release_output import PINS, PLAN, lock_release
 from ghrah_toolchain.runtime_ref import (
     BootEntry,
     acquire_distro_lock,
@@ -55,8 +57,6 @@ from ghrah_toolchain.runtime_ref import (
 if TYPE_CHECKING:
     from ghrah_toolchain.boot import BootTarget
 
-PLAN = "runtime-plan.json"
-PINS = "runtime-requirements.txt"
 logger = logging.getLogger(__name__)
 
 
@@ -305,27 +305,28 @@ def install_release(
     from ghrah_toolchain.runtime_ref import RuntimeRefManager
 
     source = source.expanduser().resolve()
-    plan = _plan(source)
-    plan_hash = _sha256_file(source / PLAN)
-    pins = requirements or source / PINS
-    if requirements is not None or pins.exists():
-        pins_content = pins.expanduser().read_bytes()
-    else:
-        pins_content = b""
-    pins_hash = hashlib.sha256(pins_content).hexdigest()
-    identity = hashlib.sha256((plan_hash + pins_hash).encode()).hexdigest()[:20]
-    spec = GenerationSpec(
-        f"plan-{identity}", plan["source_commit"], pins_hash, runtime_plan_sha256=plan_hash
-    )
-    if update and not layout.current.exists():
-        raise ToolchainError("请先安装该具名实例")
-    with acquire_distro_lock(layout.root):
+    with ExitStack() as locks:
+        locks.enter_context(lock_release(source, reading=True))
+        plan = _plan(source)
+        plan_hash = _sha256_file(source / PLAN)
+        pins = requirements or source / PINS
+        if requirements is not None or pins.exists():
+            pins_content = pins.expanduser().read_bytes()
+        else:
+            pins_content = b""
+        pins_hash = hashlib.sha256(pins_content).hexdigest()
+        identity = hashlib.sha256((plan_hash + pins_hash).encode()).hexdigest()[:20]
+        spec = GenerationSpec(
+            f"plan-{identity}", plan["source_commit"], pins_hash, runtime_plan_sha256=plan_hash
+        )
+        if update and not layout.current.exists():
+            raise ToolchainError("请先安装该具名实例")
+        locks.enter_context(acquire_distro_lock(layout.root))
         manager = RuntimeRefManager(root=layout.root.parent)
         old = manager.resolve(layout.root.name) if layout.current.exists() else None
         if update and old is None:
             raise ToolchainError("请先安装该具名实例")
-        if old is not None:
-            require_formal_generation(old.path)
+        installed = require_formal_generation(old.path) if old is not None else None
         if check:
             return {
                 "name": layout.root.name,
@@ -333,6 +334,17 @@ def install_release(
                 "candidate": spec.gen_id(),
                 "update_available": old.version != spec.gen_id(),
             }
+        result = {
+            "name": layout.root.name,
+            "generation": spec.gen_id(),
+            "commit": spec.base_commit,
+            "state": "installed",
+            "started": False,
+        }
+        if old is not None and old.version == spec.gen_id():
+            if installed is None or installed.fingerprint != generation_fingerprint(spec):
+                raise ToolchainError(f"安装代 {old.version} 的身份与候选不一致")
+            return result
         assert_instance_stopped(layout.root)
         config = DistroToml.load(layout.root)
         data_root = _data_root(layout, config)
@@ -364,13 +376,7 @@ def install_release(
             if not boot.default or boot.default.partition("/")[0] == layout.root.name:
                 boot.default = entry.label
                 boot.save(layout.root.parent)
-        return {
-            "name": layout.root.name,
-            "generation": target.name,
-            "commit": spec.base_commit,
-            "state": "installed",
-            "started": False,
-        }
+        return result
 
 
 def _rollback_unready(target: BootTarget) -> None:

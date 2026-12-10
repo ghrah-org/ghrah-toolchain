@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """增量构建的源码边界、制品身份与缓存故障恢复。"""
 
+import hashlib
+import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from ghrah_toolchain.component_cache import (
     scope_snapshot,
 )
 from ghrah_toolchain.errors import BuildError
+from ghrah_toolchain.release_output import lock_release, publish_release, validate_replacement
 
 MANIFEST = """
 kind = "component"
@@ -100,3 +103,72 @@ def test_bad_cache_entry_rebuilds_and_publication_has_one_complete_winner(source
     restored = tmp_path / "restored"
     assert cache.materialize(key, "probe", restored) == (record, "verified-cache-entry")
     assert (restored / asset).read_text() == "input"
+
+
+def _release(source, stage, commit):
+    release = stage / "release"
+    component = release / "components" / "probe"
+    component.parent.mkdir(parents=True)
+    build_snapshot(source, commit, component, stage, inputs={})
+    manifest_hash = hashlib.sha256((component / "manifest.json").read_bytes()).hexdigest()
+    (release / "runtime-plan.json").write_text(
+        json.dumps(
+            {
+                "kind": "runtime-plan",
+                "schema": 2,
+                "id": "probe",
+                "source_commit": commit,
+                "components": {
+                    "probe": {"manifest": "components/probe/manifest.json", "sha256": manifest_hash}
+                },
+            }
+        )
+    )
+    (release / "build-receipt.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "source_commit": commit,
+                "components": {"probe": {"manifest_sha256": manifest_hash}},
+            }
+        )
+    )
+    return release
+
+
+def test_release_replacement_and_recovery(source, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    _release(source, tmp_path / "first", "a" * 40).rename(out)
+    next_release = _release(source, tmp_path / "second", "b" * 40)
+    real_rename = Path.rename
+
+    def rename(path, target):
+        if path == next_release and target == out:
+            raise OSError("模拟发布失败")
+        return real_rename(path, target)
+
+    with lock_release(out):
+        validate_replacement(out, "probe")
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "rename", rename)
+            with pytest.raises(OSError, match="模拟发布失败"):
+                publish_release(next_release, out)
+        assert json.loads((out / "runtime-plan.json").read_text())["source_commit"] == "a" * 40
+        publish_release(next_release, out)
+        assert json.loads((out / "runtime-plan.json").read_text())["source_commit"] == "b" * 40
+
+    out.rename(out.with_name(".out.ghrah-previous"))
+    with lock_release(out, reading=True):
+        assert json.loads((out / "runtime-plan.json").read_text())["source_commit"] == "b" * 40
+
+
+def test_release_replacement_preserves_foreign_directory_and_extra_files(source, tmp_path):
+    out = tmp_path / "out"
+    _release(source, tmp_path / "first", "a" * 40).rename(out)
+    with pytest.raises(BuildError, match="已有发行版 probe"):
+        validate_replacement(out, "other")
+    notes = out / "notes.txt"
+    notes.write_text("用户文件")
+    with pytest.raises(BuildError, match="含发行版交付之外的文件"):
+        validate_replacement(out, "probe")
+    assert notes.read_text() == "用户文件"
