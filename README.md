@@ -247,7 +247,7 @@ ghrah dev reset             # 清空 .dev（含产物），下次必然全量
 
 dev 与发布态共用端口：起服前若存在 boot 会话会先停止它，同一时间只运行一个形态。dev 专用 venv 位于 `.dev/gen/env/.venv`，指纹基线在 `.dev/state.json`，会话 pid 在 `.dev/dev.pid`（与旧 `ghrah-bootloader` 的 dev 同路径、同格式，可直接互相接管）。
 
-代内 Python 按**被构建源码的** `.python-version` 选解释器（`build` 把它写进产物 `manifest.json`，安装按产物选；`dev` 直接读源码），与工具链自身解释器各管各的。源码没有版本声明时才回退旧式 3.11 基线。不要用工具链解释器或旧基线去装新源码的 wheel：源码基线已抬到 3.15.1，用 3.11 建环境会因 `Requires-Python` 不满足而解不出依赖。
+`dev` 根据被构建源码的 `.python-version` 选择解释器。旧工作区构建把解释器请求写入 `manifest.json`，源码缺少版本声明时沿用 3.11 基线。新版发行版按 `runtime-plan.json` 中的完整 Python 版本安装。 [安装带运行描述的发布目录](#安装带运行描述的发布目录)
 
 调试时把 `-v`／`--verbose` 放在子命令之前（`ghrah -v dev run`）。Windows 上运行中的 Python 持有 `.pyd`／`.pyc` 文件锁，因此「停旧 → 装 → 起新」的顺序不可颠倒；构建阶段可以让旧服继续跑。
 
@@ -258,13 +258,11 @@ ghrah build --repo /path/to/ghrah-monorepo --ref commit:COMMIT --out /path/to/ou
 ghrah self doctor
 ```
 
-`ghrah.toml` 中的 `workspace.default_distro` 选择默认发行版。`ghrah build --distro NAME` 可以显式选择同一份或另一份发行配置。对于声明 `release = 1` 的源码，构建、`distro install`、`distro update` 和 `dev` 共用组件解析规则。
+旧工作区的 `ghrah.toml` 用 `workspace.default_distro` 选择默认组合。`ghrah build --distro NAME` 可以显式选择组合。对于声明 `release = 1` 的源码，旧工作区构建和 `dev` 共用组件解析规则。
 
 每个选中的组件在 `component.toml` 的 `[build]` 中声明 `delivery = "wheel"`、`"tarball"` 或 `"web"`。Wheel 声明 `imports` 模块名，可用 `extras` 启用原生包的可选运行依赖。Web 页面组件声明 `assets` 相对路径。仅用于构建的组件通过 `depends_on` 引入。发行版的 `roots` 选择宿主的 Python 控制台入口。
 
-产物的 `manifest.json` 记录制品及其摘要，`release.json` 记录所选成员、导入探针和宿主入口。物化和启动使用这些记录，历史产物继续走已有的兼容路径。
-
-原 `runtime update/status` 仍保留兼容；新用法优先采用 distro 分组。dev 热重载、源码脚手架与通用 package 工作流属于后续迭代。
+旧工作区产物的 `manifest.json` 记录制品及摘要，`release.json` 记录所选成员、导入探针和宿主入口。正式具名实例使用新版发布目录，通过 `ghrah distro install --release` 安装，并使用 `ghrah distro update` 或 `ghrah distro status` 管理。
 
 ## 验证
 
