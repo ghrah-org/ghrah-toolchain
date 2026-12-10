@@ -7,9 +7,9 @@
 
 九夏／ghrah 的独立工具链 CLI：提供安装与配置、源码组合的离线校验、构建，以及实例的后台启停与日志查询。
 
-> 本工具链取代已冻结的 [`ghrah-bootloader`](https://github.com/ghrah/ghrah-bootloader)。发行版构建、安装和启停均使用 `ghrah`。
+CLI入口为`ghrah`
 
-工具链支持 Python **3.15.x**，开发环境默认使用 **3.15.2**。推荐使用 uv 进行开发与构建；前端构建还需要 pnpm 和 Node ≥26。工具链自身的 Python 版本与被部署发行版的 Python 环境分别管理。
+工具链需要 Python **3.15.x**，推荐使用 uv 进行开发与构建；前端构建还需要 pnpm 和 Node ≥26。工具链自身的 Python 版本与被部署发行版的 Python 环境分别管理。
 
 **从源码仓库安装／更新需要系统 Git**，以及构建所需的 uv、pnpm 和 Node。Git 不需要成为所有用户命令的依赖：已安装实例的 start/stop/status/logs 直接使用安装产物。缺少 Git 时源码安装会给出提示，`self doctor` 可查看依赖路径；工具链不自动安装系统 Git。
 
@@ -76,8 +76,10 @@ ghrah distro install local --release /path/to/release
 
 ## 安装与开发
 
+开发默认使用 Python 3.15.3。先安装该解释器并让 uv 能找到它。
+
 ```sh
-uv python install 3.15.2
+uv python find 3.15.3
 uv sync --group dev
 uv run ghrah --version
 uv run python -m ghrah_toolchain --help
