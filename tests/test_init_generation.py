@@ -5,6 +5,7 @@ import hashlib
 from zipfile import ZipFile
 
 import pytest
+from packaging.specifiers import SpecifierSet
 
 from ghrah_toolchain.boot import BootTarget
 from ghrah_toolchain.errors import BuildError, ToolchainError
@@ -12,6 +13,7 @@ from ghrah_toolchain.init_generation import (
     PINS,
     PLAN,
     _init_module,
+    _python_request,
     _rollback_unready,
     require_formal_generation,
     verify_generation_plan,
@@ -50,6 +52,17 @@ def test_manager_wheel_rejects_mismatched_or_mixed_locks():
     plan["system"]["manager"] = legacy
     with pytest.raises(ToolchainError, match="须从 ghrah-service-manager"):
         _init_module(plan)
+
+
+def test_python_request_preserves_legacy_pin_and_allows_newer_patches():
+    assert _python_request({"python": "3.15.1"}) == "3.15.1"
+    request = SpecifierSet(_python_request({"python": "3.15.3", "python_version": "==3.15.*"}))
+    assert "3.15.3" in request
+    assert "3.15.4" in request
+    assert "3.15.1" not in request
+    assert "3.16.0" not in request
+    with pytest.raises(ValueError, match="system.python_version"):
+        _python_request({"python": "3.15.3", "python_version": "==3.16.*"})
 
 
 def _generation(layout, name):

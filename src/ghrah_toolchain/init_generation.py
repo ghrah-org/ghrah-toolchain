@@ -17,6 +17,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
+
 from ghrah_toolchain import snapshot
 from ghrah_toolchain.build import _sha256_file
 from ghrah_toolchain.component import relative_path
@@ -62,6 +65,16 @@ def _file(root: Path, value: str) -> Path:
     return path
 
 
+def _python_request(system: dict) -> str:
+    built = system["python"]
+    if "python_version" not in system:
+        return built
+    requirement = SpecifierSet(system["python_version"])
+    if Version(built) not in requirement:
+        raise ValueError("运行描述的构建 Python 版本不满足 system.python_version")
+    return f"{requirement},>={built}"
+
+
 def _plan(root: Path) -> dict:
     path = root / PLAN
     try:
@@ -76,6 +89,7 @@ def _plan(root: Path) -> dict:
             or not re.fullmatch(r"3\.\d+\.\d+", plan["system"]["python"])
         ):
             raise ValueError("需要正式的 runtime-plan Schema 2，请重新构建发行版")
+        _python_request(plan["system"])
         startup_timeout = plan["system"].get("startup_timeout_ms", 30_000)
         if type(startup_timeout) is not int or startup_timeout <= 0:
             raise ValueError("无效的安装代引导期限")
@@ -247,7 +261,7 @@ def _prepare(
             layout.root,
             stage,
             stage / "env" / ".venv",
-            python=plan["system"]["python"],
+            python=_python_request(plan["system"]),
             inputs=(wheels, stage / PINS),
             environment=dict(os.environ)
             if os.environ.get("UV_CACHE_DIR")
