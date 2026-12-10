@@ -15,10 +15,10 @@
 
 ## 安装已验收的 v0.3.0 候选
 
-Linux x86_64 的产品和工具链共用 [验收批次 48369066572](https://github.com/ghrah-org/ghrah-monorepo/actions/runs/48369066572)。从同一次运行下载 `release-toolchain`、`release-summary` 和所选的 `release-<发行版 ID>`。可选 ID 为 `full`、`subject-project`、`agent-room`、`subject-abilities`。通过网页下载时，将三个 ZIP 分别解到下列同名目录。使用已登录的 GitHub CLI 时可执行以下命令。
+从同一次成功的 Linux x86_64 发行版验收运行下载 `release-toolchain`、`release-summary` 和整仓包 `release-full`。以下命令以 [已验收批次 48369066572](https://github.com/ghrah-org/ghrah-monorepo/actions/runs/48369066572) 为例。通过网页下载时，将三个 ZIP 分别解到下列同名目录。
 
 ```sh
-distro=subject-project
+distro=full
 gh run download 48369066572 -R ghrah-org/ghrah-monorepo \
   -n release-toolchain -n release-summary -n "release-$distro" -D candidate
 summary=candidate/release-summary/release-summary.json
@@ -32,7 +32,8 @@ printf '%s  %s\n' "$(jq -er '.toolchain.wheel_sha256' "$summary")" "$tool/$wheel
   "$(jq -er --arg id "$distro" '.distributions[] | select(.id == $id) | .archive_sha256' "$summary")" "$package/$archive" \
   | sha256sum -c --strict
 
-uv venv --python 3.15.1 candidate/tool-env
+python_version=$(jq -er '.toolchain.python' "$summary")
+uv venv --python "$python_version" candidate/tool-env
 uv pip sync --python candidate/tool-env/bin/python --require-hashes "$tool/requirements.txt"
 uv pip install --python candidate/tool-env/bin/python --no-deps "$tool/$wheel"
 uv pip check --python candidate/tool-env/bin/python
