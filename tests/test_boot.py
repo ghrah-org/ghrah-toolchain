@@ -261,6 +261,23 @@ def test_resolve_boot_target_unknown_distro(tmp_path: Path) -> None:
         resolve_boot_target("nope", None, root=tmp_path)
 
 
+def test_resolve_boot_target_unknown_distro_reports_origin_and_candidates(
+    tmp_path: Path,
+) -> None:
+    """悬空引导项要报出名称来源与已装实例，而不是只留一个发行版名。"""
+    from ghrah_toolchain.errors import ToolchainError
+
+    (tmp_path / "generic").mkdir()  # 只需"目录存在"，不涉 current 符号链接
+    (tmp_path / "boot.toml").write_text('default = "dev/2026.11-57a404a"\n', encoding="utf-8")
+    with pytest.raises(ToolchainError, match="该名称来自 boot.toml 的 default") as excinfo:
+        resolve_boot_target(None, None, root=tmp_path)
+    assert "已安装的实例: generic" in str(excinfo.value)
+    assert "--distro" in str(excinfo.value)
+
+    with pytest.raises(ToolchainError, match="该名称来自 --distro"):
+        resolve_boot_target("nope", None, root=tmp_path)
+
+
 def test_resolve_boot_target_version_mismatch_rejected(tmp_path: Path) -> None:
     from ghrah_toolchain.errors import ToolchainError
 
