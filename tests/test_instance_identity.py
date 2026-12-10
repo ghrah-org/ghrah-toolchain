@@ -45,7 +45,7 @@ def _port() -> int:
 
 
 @pytest.fixture
-def installed(tmp_path: Path, monkeypatch) -> Path:
+def installed(tmp_path: Path, monkeypatch, reap_supervisors) -> Path:
     monkeypatch.setenv("GHRAH_HOME", str(tmp_path))
     root = tmp_path / "demo"
     target = root / "generations" / "v1"
@@ -57,7 +57,10 @@ def installed(tmp_path: Path, monkeypatch) -> Path:
     if sys.platform != "win32":
         interpreter(
             target,
-            "import time\nfrom pathlib import Path\nPath('init.pid').write_text(str(__import__('os').getpid()))\ntime.sleep(30)\n",
+            "import os, time\n"
+            "from pathlib import Path\n"
+            "Path('init.pid').write_text(str(os.getpid()))\n"
+            "time.sleep(30)\n",
         )
     yield root
     # 合成记录可能故意指向本进程（pid 复用语义）；此时绝不能对它发停止信号。

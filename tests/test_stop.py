@@ -73,7 +73,8 @@ def _spawn_fake_boot(home: Path, name: str = "ghrah-toolchain") -> subprocess.Po
         cwd=home,
     )
     assert proc.stdout is not None
-    proc.stdout.readline()  # 等 ready
+    with proc.stdout as output:
+        output.readline()  # 等 ready
     return proc
 
 
@@ -189,7 +190,8 @@ def test_stop_timeout_reports_stuck(home: Path) -> None:
         cwd=home,
     )
     assert proc.stdout is not None
-    proc.stdout.readline()
+    with proc.stdout as output:
+        output.readline()
     try:
         boot_pid_path(root).write_text(f"{proc.pid}\n", encoding="utf-8")
         rc = stop_boot_session("generic", timeout=1.0)

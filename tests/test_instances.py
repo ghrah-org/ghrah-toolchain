@@ -36,7 +36,7 @@ def _port() -> int:
 
 
 @pytest.fixture
-def installed(tmp_path: Path, monkeypatch) -> Path:
+def installed(tmp_path: Path, monkeypatch, reap_supervisors) -> Path:
     monkeypatch.setenv("GHRAH_HOME", str(tmp_path))
     root = tmp_path / "demo"
     target = root / "generations" / "v1"

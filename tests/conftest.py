@@ -12,10 +12,37 @@
 from __future__ import annotations
 
 import socket
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 
 _DEFAULT_PORTS = (4112, 5173)
+
+
+@pytest.fixture
+def reap_supervisors(monkeypatch: pytest.MonkeyPatch):
+    """在以库方式启动实例的测试中保留后台进程句柄，停机后回收子进程。"""
+    from ghrah_toolchain import instances
+
+    children = []
+
+    def spawn(*args, **kwargs):
+        process = subprocess.Popen(*args, **kwargs)
+        children.append(process)
+        return process
+
+    process_api = SimpleNamespace(**vars(subprocess))
+    process_api.Popen = spawn
+    monkeypatch.setattr(instances, "subprocess", process_api)
+    yield
+    for child in children:
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=10)
+            raise
 
 
 def _bind_free() -> tuple[socket.socket, int]:

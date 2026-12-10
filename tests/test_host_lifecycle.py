@@ -15,6 +15,7 @@ import pytest
 
 from ghrah_toolchain import dev, instances, lifecycle
 from ghrah_toolchain.boot import BootTarget
+from ghrah_toolchain.errors import ToolchainError
 from ghrah_toolchain.layout import DistroLayout, DistroToml
 
 
@@ -74,20 +75,31 @@ def test_background_supervisor_observes_stopping_record_without_console(tmp_path
     assert transitions[-1][2] == "stopped"
 
 
-def test_windows_stop_waits_for_supervisor_instead_of_taskkill(tmp_path, monkeypatch):
+@pytest.mark.parametrize("exit_state", ["stopped", "failed"])
+def test_windows_stop_waits_for_supervisor_instead_of_taskkill(tmp_path, monkeypatch, exit_state):
     record = {"token": "test", "pid": 123, "state": "running"}
     process = Mock()
+
+    def poll_supervisor(_record):
+        if record["state"] == "running":
+            return process
+        assert record["state"] == "stopping"
+        record["state"] = exit_state
+        return None
+
     monkeypatch.setattr(instances, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(instances, "resolve_distro_root", lambda _: tmp_path)
     monkeypatch.setattr(instances, "_locked", lambda _: contextlib.nullcontext())
     monkeypatch.setattr(instances, "_read", lambda _: dict(record))
     monkeypatch.setattr(instances, "_write", lambda _, value: record.update(value))
-    monkeypatch.setattr(
-        instances, "_process", lambda _: process if record["state"] == "running" else None
-    )
+    monkeypatch.setattr(instances, "_process", poll_supervisor)
     monkeypatch.setattr(instances, "_busy_ports", lambda *_: [])
-    assert instances.stop_instance("test") == 0
-    assert record["state"] == "stopped"
+    if exit_state == "stopped":
+        assert instances.stop_instance("test") == 0
+    else:
+        with pytest.raises(ToolchainError, match="Init 未确认正常关闭"):
+            instances.stop_instance("test")
+    assert record["state"] == exit_state
     process.send_signal.assert_not_called()
 
 

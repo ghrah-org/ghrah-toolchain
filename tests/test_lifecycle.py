@@ -329,11 +329,13 @@ async def test_start_os_inherits_terminal_without_output(tmp_path: Path, free_po
         returncode = None
 
         def poll(self):
-            return None
+            return self.returncode
+
+    process = FakeProc()
 
     def fake_popen(command, **kwargs):
         captured.update(kwargs)
-        return FakeProc()
+        return process
 
     async def fake_wait_for_server(*args, **kwargs):
         return None
@@ -346,7 +348,11 @@ async def test_start_os_inherits_terminal_without_output(tmp_path: Path, free_po
         patch("ghrah_toolchain.lifecycle.subprocess.Popen", side_effect=fake_popen),
         patch("ghrah_toolchain.lifecycle.wait_for_server", new=fake_wait_for_server),
     ):
-        await stack._start_os()
+        try:
+            await stack._start_os()
+        finally:
+            process.returncode = 0
+            await stack.stop()
     assert captured["stdout"] is None
     assert captured["stderr"] is None
 
