@@ -8,7 +8,14 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from ghrah_toolchain.manifest import ManifestError, _load, _reference, validate_toml
 
 LIFECYCLE = "ghrah.service-lifecycle/v1"
-RESERVED_ARGS = {"--provider-fd", "--caller-fd", "--credential", "--enrollment", "--config-json"}
+RESERVED_ARGS = {
+    "--provider-fd",
+    "--caller-fd",
+    "--credential",
+    "--enrollment",
+    "--config-json",
+    "--windows-bootstrap",
+}
 
 
 def check_specifier(value: str, label: str) -> None:

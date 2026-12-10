@@ -115,14 +115,16 @@ def _process(record: dict[str, Any]) -> psutil.Process | None:
         raise ToolchainError("无法核对实例进程身份，拒绝继续操作") from exc
 
 
-def _live_services(init: dict) -> dict | None:
+def _live_services(root: Path, init: dict) -> dict | None:
     from ghrah_toolchain.service_control import request_service
 
     endpoint = init.get("control_socket")
     if not isinstance(endpoint, str):
         return None
     try:
-        return request_service(Path(endpoint), "status", None, timeout=1)
+        return request_service(
+            endpoint, "status", None, timeout=3 if os.name == "nt" else 1, instance_root=root
+        )
     except OSError, ValueError, ToolchainError:
         return None
 
@@ -142,7 +144,7 @@ def instance_status(name: str, *, live: bool = False) -> dict[str, Any]:
         state = "failed" if state != "stopping" else "stopped"
     init = record.get("init") if state == "running" else None
     if live and init is not None:
-        current = _live_services(init)
+        current = _live_services(root, init)
         init = {**init, "services": current or {}, "live": current is not None}
     return {
         "name": name,
@@ -383,14 +385,14 @@ def stop_instance(name: str, *, timeout: float = 15.0) -> int:
                     "请人工核查后处理"
                 )
             return 0
-        if (init := record.get("init")) and (current := _live_services(init)) is not None:
+        if (init := record.get("init")) and (current := _live_services(root, init)) is not None:
             active = {
                 key: service
                 for key, service in current.items()
                 if service.get("details", {}).get("observer_url")
             }
             # 等待恢复中的网关可能没有活动地址，仍保留最后一次可核对的监听。
-            init["services"].update(active)
+            init.setdefault("services", {}).update(active)
         record["state"] = "stopping"
         _write(root, record)
         try:
@@ -407,6 +409,8 @@ def stop_instance(name: str, *, timeout: float = 15.0) -> int:
     with _locked(root):
         latest = _read(root)
         if latest and latest["token"] == record["token"]:
+            if os.name == "nt" and latest["state"] != "stopped":
+                raise ToolchainError(f"[{name}] Init 未确认正常关闭，查看实例日志")
             latest["state"] = "stopped"
             _write(root, latest)
     busy = _session_busy_ports(root, record)

@@ -306,6 +306,7 @@ def _print_result(data: dict, scope: str = "user") -> None:
 
 def _cmd_service(args: argparse.Namespace) -> int:
     from ghrah_toolchain.instances import instance_status
+    from ghrah_toolchain.layout import resolve_distro_root
     from ghrah_toolchain.service_control import request_service
 
     name = _instance_name(args)
@@ -317,7 +318,9 @@ def _cmd_service(args: argparse.Namespace) -> int:
         raise ToolchainError(f"[{name}] 运行记录没有服务管理套接字")
     service = getattr(args, "service_id", None)
     try:
-        result = request_service(Path(endpoint), args.service_action, service)
+        result = request_service(
+            endpoint, args.service_action, service, instance_root=resolve_distro_root(name)
+        )
     except (ValueError, OSError, ToolchainError) as exc:
         raise ToolchainError(f"[{name}] {service + ': ' if service else ''}{exc}") from exc
     if args.json:

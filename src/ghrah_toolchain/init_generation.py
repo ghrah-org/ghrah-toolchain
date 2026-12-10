@@ -13,6 +13,8 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,7 +22,7 @@ from typing import TYPE_CHECKING
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from ghrah_toolchain import snapshot
+from ghrah_toolchain import snapshot, winproc
 from ghrah_toolchain.build import _sha256_file
 from ghrah_toolchain.component import relative_path
 from ghrah_toolchain.component_build import verify_component_artifacts
@@ -231,6 +233,24 @@ def _copy_release(source: Path, stage: Path, requirements: bytes) -> None:
     (stage / PINS).write_bytes(requirements)
 
 
+def _publish_generation(stage: Path, target: Path) -> None:
+    # Windows 可能在预检后短暂锁住刚解包的可执行文件。
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            stage.rename(target)
+            return
+        except OSError as exc:
+            if (
+                os.name != "nt"
+                or getattr(exc, "winerror", None) not in (5, 32)
+                or target.exists()
+                or time.monotonic() >= deadline
+            ):
+                raise
+            time.sleep(0.1)
+
+
 def _prepare(
     layout: DistroLayout,
     source: Path,
@@ -270,7 +290,7 @@ def _prepare(
         _preflight(stage, layout, config, module)
         (stage / GENERATION_TOML).write_text(spec.canonical_content(), encoding="utf-8")
         (stage / FINGERPRINT_NAME).write_text(generation_fingerprint(spec) + "\n", encoding="utf-8")
-        stage.rename(target)
+        _publish_generation(stage, target)
     return target
 
 
@@ -417,13 +437,22 @@ async def run_init_generation(
     terminal = None
     process = None
     watchers = set()
+    windows = os.name == "nt"
     signals = (
         signal.SIGTERM,
         signal.SIGINT,
         *([signal.SIGHUP] if hasattr(signal, "SIGHUP") else []),
     )
+    if windows:
+        signals += (signal.SIGBREAK,)
+    previous_handlers = {}
     for signum in signals:
-        loop.add_signal_handler(signum, stop.set)
+        if windows:
+            previous_handlers[signum] = signal.signal(
+                signum, lambda *_args: loop.call_soon_threadsafe(stop.set)
+            )
+        else:
+            loop.add_signal_handler(signum, stop.set)
     try:
         verify_generation_plan(target.tree, info)
         plan = _plan(target.tree)
@@ -431,11 +460,21 @@ async def run_init_generation(
         data = _data_root(target.layout, target.distro_toml)
         data.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="ghrah-ctl-") as control:
-            socket = Path(control) / "init.sock"
+            endpoint = (
+                rf"\\.\pipe\ghrah-{uuid.uuid4().hex}"
+                if windows
+                else str(Path(control) / "init.sock")
+            )
             interpreter = _venv_python(target.tree / "env" / ".venv")
+            environment = _environment(target.distro_toml)
+            executable = (
+                winproc.venv_base_interpreter(interpreter, environment) if windows else interpreter
+            )
             command = [
-                str(interpreter),
+                str(executable),
                 "-I",
+                "-X",
+                "utf8",
                 "-m",
                 module,
                 "--runtime-plan",
@@ -445,13 +484,17 @@ async def run_init_generation(
                 "--instance-root",
                 str(target.layout.root),
                 "--control-socket",
-                str(socket),
+                endpoint,
             ]
+            if windows:
+                command.append("--watch-stdin")
             process = await asyncio.create_subprocess_exec(
                 *command,
+                stdin=asyncio.subprocess.PIPE if windows else None,
                 stdout=asyncio.subprocess.PIPE,
                 cwd=target.layout.root,
-                env=_environment(target.distro_toml),
+                env=environment,
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if windows else 0,
             )
             assert process.stdout is not None
             request = asyncio.create_task(stop.wait())
@@ -473,10 +516,13 @@ async def run_init_generation(
                     draining = True
                     deadline = loop.time() + 12
                     if process.returncode is None:
-                        try:
-                            process.terminate()
-                        except ProcessLookupError:
-                            pass
+                        if windows:
+                            process.stdin.close()
+                        else:
+                            try:
+                                process.terminate()
+                            except ProcessLookupError:
+                                pass
                 if read not in done:
                     await asyncio.wait({read}, timeout=max(0, deadline - loop.time()))
                     if not read.done():
@@ -496,7 +542,7 @@ async def run_init_generation(
                     except OSError:
                         logger.warning("无法记录成功安装代", exc_info=True)
                     if on_details is not None:
-                        on_details({**event, "control_socket": str(socket)})
+                        on_details({**event, "control_socket": endpoint})
                     if on_ready is not None:
                         on_ready()
                 if event.get("event") in {"failed", "stopped"}:
@@ -526,4 +572,7 @@ async def run_init_generation(
         if process is not None:
             await _finish(process)
         for signum in signals:
-            loop.remove_signal_handler(signum)
+            if windows:
+                signal.signal(signum, previous_handlers[signum])
+            else:
+                loop.remove_signal_handler(signum)
