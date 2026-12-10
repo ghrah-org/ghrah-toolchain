@@ -16,6 +16,7 @@ from pathlib import Path
 
 import psutil
 import pytest
+from formal_generation_fixture import INTERPRETER, generation, interpreter
 
 from ghrah_toolchain.errors import ToolchainError
 from ghrah_toolchain.instances import (
@@ -38,40 +39,39 @@ def _port() -> int:
 def installed(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setenv("GHRAH_HOME", str(tmp_path))
     root = tmp_path / "demo"
-    generation = root / "generations" / "v1"
-    bin_dir = generation / "env" / ".venv" / "bin"
-    bin_dir.mkdir(parents=True)
-    server = bin_dir / "ghrah-subject-server"
-    server.write_text(
-        f"#!{sys.executable}\n"
-        + """
-import http.server, os
+    target = root / "generations" / "v1"
+    generation(target)
+    port = _port()
+    interpreter(
+        target,
+        f"""
+import http.server, json, os, signal
 from pathlib import Path
+def stop(*_args):
+    raise KeyboardInterrupt
+signal.signal(signal.SIGTERM, stop)
 Path("subject.pid").write_text(str(os.getpid()))
-print("subject-output-visible", flush=True)
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(b'{}')
-port = int(os.environ["GHRAH_SUBJECT_SERVER_PORT"])
-http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
-"""
+        self.wfile.write(b'{{}}')
+with http.server.HTTPServer(("127.0.0.1", {port}), Handler) as server:
+    print(json.dumps({{
+        "event": "ready", "kernel_pid": os.getpid(), "service_count": 1, "services": {{
+            "observer": {{"details": {{"observer_url": "http://127.0.0.1:{port}"}}}}
+        }}
+    }}), flush=True)
+    print("subject-output-visible", file=__import__("sys").stderr, flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+print(json.dumps({{"event": "stopped", "kernel_exit_code": 0, "service_count": 0}}), flush=True)
+""",
     )
-    server.chmod(0o755)
-    (generation / "GENERATION.toml").write_text("""[generation]
-schema_version = 1
-base_version = "base"
-base_commit = "test"
-pins_sha256 = "test"
-""")
-    dist = root / "versions" / "base" / "observer-web" / "dist"
-    dist.mkdir(parents=True)
-    (dist / "index.html").write_text("<html><head></head><body>webui</body></html>")
-    (root / "current").symlink_to(generation)
-    (root / "distro.toml").write_text(
-        f"[runtime]\nsubject_port = {_port()}\nwebui_port = {_port()}\n"
-    )
+    (root / "current").symlink_to(target)
+    (root / "distro.toml").write_text(f"[runtime]\nsubject_port = {port}\n")
     yield root
     stop_instance("demo", timeout=10)
 
@@ -95,7 +95,7 @@ def test_shell_exits_without_orphaning_subject(installed: Path) -> None:
     assert state["state"] in {"starting", "running"}
     supervisor = psutil.Process(state["pid"])
     _until(lambda: instance_status("demo")["state"] == "running")
-    child = psutil.Process(int((installed / "current" / "subject.pid").read_text()))
+    child = psutil.Process(int((installed / "subject.pid").read_text()))
     assert child.ppid() == supervisor.pid
     assert os.getsid(supervisor.pid) == supervisor.pid
     assert "subject-output-visible" in read_logs("demo")
@@ -148,30 +148,41 @@ def test_grouped_status_restart_and_log_follow(installed: Path, tmp_path: Path) 
 
 
 def test_start_returns_before_health_and_can_stop_while_starting(installed: Path) -> None:
-    server = installed / "current" / "env" / ".venv" / "bin" / "ghrah-subject-server"
-    server.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+    interpreter(
+        (installed / "current").resolve(),
+        """
+import json, signal, time
+from pathlib import Path
+def stopped(*_args):
+    print(json.dumps({"event": "stopped", "kernel_exit_code": 0, "service_count": 0}), flush=True)
+    raise SystemExit
+signal.signal(signal.SIGTERM, stopped)
+Path("subject.pid").touch()
+time.sleep(30)
+""",
+    )
     begin = time.monotonic()
-    state = start_instance("demo", no_webui=True)
+    state = start_instance("demo")
     assert time.monotonic() - begin < 5
     assert state["state"] == "starting"
-    _until(lambda: (installed / ".boot.pid").exists())
+    _until(lambda: (installed / "subject.pid").exists())
     assert stop_instance("demo", timeout=10) == 0
     assert instance_status("demo")["state"] == "stopped"
 
 
 def test_failed_start_has_state_and_log(installed: Path) -> None:
-    server = installed / "current" / "env" / ".venv" / "bin" / "ghrah-subject-server"
+    server = installed / "current" / INTERPRETER
     server.unlink()
-    state = start_instance("demo", no_webui=True)
+    state = start_instance("demo")
     _until(lambda: instance_status("demo")["state"] == "failed")
-    assert "后端启动程序缺失" in read_logs("demo")
+    assert "env/.venv/bin/python" in read_logs("demo")
     assert state["pid"] > 0
 
 
 def test_supervisor_hangup_closes_subject(installed: Path) -> None:
-    state = start_instance("demo", no_webui=True)
+    state = start_instance("demo")
     _until(lambda: instance_status("demo")["state"] == "running")
-    child = psutil.Process(int((installed / "current" / "subject.pid").read_text()))
+    child = psutil.Process(int((installed / "subject.pid").read_text()))
     os.kill(state["pid"], signal.SIGHUP)
     _until(lambda: instance_status("demo")["state"] == "stopped")
     assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
@@ -179,8 +190,8 @@ def test_supervisor_hangup_closes_subject(installed: Path) -> None:
 
 def test_simultaneous_start_has_one_supervisor(installed: Path) -> None:
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(start_instance, "demo", no_webui=True)
-        second = pool.submit(start_instance, "demo", no_webui=True)
+        first = pool.submit(start_instance, "demo")
+        second = pool.submit(start_instance, "demo")
         assert first.result()["pid"] == second.result()["pid"]
     _until(lambda: instance_status("demo")["state"] == "running")
 
@@ -201,7 +212,7 @@ def test_reused_pid_is_not_signalled(installed: Path) -> None:
 
 def test_clock_shift_does_not_break_supervisor_identity(installed: Path) -> None:
     """NTP／手动校时让 boot_time 漂移后，仍应认出原监督者并真正停掉它。"""
-    start_instance("demo", no_webui=True)
+    start_instance("demo")
     _until(lambda: instance_status("demo")["state"] == "running")
     record_path = installed / ".session.json"
     record = json.loads(record_path.read_text(encoding="utf-8"))

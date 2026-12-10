@@ -2,32 +2,15 @@
 #
 # # SPDX-License-Identifier: Apache-2.0
 
-"""boot 编排：解析引导目标 → 组装 OS/前端（代内入口 + 静态 serve）→ 监督与收束。
-
-- OS 入口经 ``current`` 进代（``current/env/.venv/<entry>``）：入口名读代内
-  ``catalog.host.command[0]``，无 catalog 的旧代回落 ``ghrah-subject-server``；
-  OS ``cwd`` 为 ``current/`` 稳定路径；数据面五项 + 端口全量 env 注入，
-  指向发行版数据盘（版本无关，不落任何版本的默认位）。
-- webui 默认静态 serve 基座产物 dist（代目标：``versions/<base>/observer-web/dist``，
-  index.html 响应注入 WS URL）；``--webui-dev`` 显式走开发域源码树。
-- 引导器不 import ghrah：OS 的 ``ghrah.*`` 全部来自代内 env。
-- 救援：``--ref last-good`` 取 last-good 符号链接（缺失回退
-  ``boot.toml.last_good``）并重指 ``current``；``--restore-snapshot``
-  先恢复最近快照（二次确认）再重指启动。
-- 健康检查通过后更新 ``last-good`` 符号链接 + ``boot.toml.last_good``
-  （失败仅告警，不阻断启动）。
-- 监督：OS 子进程意外退出 → 收束全部子进程并以非零码退出；收到
-  SIGINT/SIGTERM → 逆序优雅收束（webui → OS）。
-"""
+"""解析正式发行版的引导目标、移交代内 Init 并记录成功安装代。"""
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 import os
-import signal
 import sys
+from asyncio import Event
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,17 +24,14 @@ from ghrah_toolchain.layout import (
     build_ability_env,
     build_data_plane_env,
     build_host_env,
-    ensure_ability_dir,
     ensure_data_dirs,
     ghrah_root,
     resolve_data_root,
 )
-from ghrah_toolchain.lifecycle import DEFAULT_HOST, BootStack, StackConfig, port_in_use
+from ghrah_toolchain.lifecycle import port_in_use
 from ghrah_toolchain.materialize import _venv_entry, host_entry_name, read_generation
 from ghrah_toolchain.runtime_ref import (
     _pid_alive,
-    acquire_distro_lock,
-    repoint_current,
 )
 
 # 数据面路径助手自 layout 迁入；此处保留 re-export 视图（历史导入面不破坏）
@@ -77,7 +57,6 @@ _ENV_SERVER_PORT = "GHRAH_SUBJECT_SERVER_PORT"
 _ENV_OBSERVER_CORS_ORIGINS = "GHRAH_SUBJECT_OBSERVER_CORS_ORIGINS"
 
 _WEBUI_PACKAGE_RELPATH = ("ghrah-observer-webui", "packages", "observer-web")
-_SUPERVISOR_POLL_SECONDS = 0.5
 _LAST_GOOD_REF = "last-good"
 _BOOT_PID_NAME = ".boot.pid"
 
@@ -85,45 +64,6 @@ _BOOT_PID_NAME = ".boot.pid"
 def boot_pid_path(distro_root: Path) -> Path:
     """boot 会话 pidfile 路径。"""
     return distro_root / _BOOT_PID_NAME
-
-
-def _write_boot_pid(distro_root: Path) -> None:
-    """写 boot pidfile；已存在且 pid 活着 → 拒绝双启（陈旧则回收）。
-
-    探测不可用（Windows 无 ctypes 等非预期态）→ fail-closed 拒绝并给出
-    人工处置指引（mtime 回退对长跑会话不安全——会误回收活会话致双启）。
-    """
-    path = boot_pid_path(distro_root)
-    if path.exists():
-        try:
-            old = int(path.read_text(encoding="utf-8").strip() or "0")
-        except OSError, ValueError:
-            old = 0
-        alive = _pid_alive(old)
-        if alive is None:
-            raise ToolchainError(
-                f"无法确认之前启动的进程是否仍在运行（进程编号: {old}；记录文件: {path}）；"
-                "请人工确认服务已停止后删除该文件再试"
-            )
-        if alive:
-            raise ToolchainError(
-                f"服务已在运行（进程编号: {old}；记录文件: {path}）；请先 ghrah stop"
-            )
-        logger.warning("清理已退出进程的记录文件: %s（进程编号: %s）", path, old)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"{os.getpid()}\n", encoding="utf-8")
-
-
-def _clear_boot_pid(distro_root: Path) -> None:
-    """移除 boot pidfile（仅当仍属于本进程时）。"""
-    path = boot_pid_path(distro_root)
-    try:
-        current = int(path.read_text(encoding="utf-8").strip() or "0")
-    except FileNotFoundError, OSError, ValueError:
-        return
-    if current == os.getpid():
-        with contextlib.suppress(OSError):
-            path.unlink()
 
 
 @dataclass
@@ -399,180 +339,36 @@ def _merge_cors_origins(user_value: str, webui_port: int) -> str:
 async def run_boot(
     target: BootTarget,
     *,
-    no_webui: bool = False,
-    no_browser: bool = False,
-    subject_port: int | None = None,
-    webui_port: int | None = None,
-    stop_event: asyncio.Event | None = None,
-    restore_snapshot: bool = False,
-    yes: bool = False,
-    webui_dev: bool = False,
-    webui_dev_dir_arg: str | Path | None = None,
+    stop_event: Event | None = None,
     on_ready: Callable[[], None] | None = None,
+    on_init_details: Callable[[dict], None] | None = None,
 ) -> int:
-    """引导并监督：物化数据盘 → spawn OS（+ 前端）→ 健康检查 → 运行至停止。
+    """校验正式安装代，启动代内 Init 并监督其收尾。"""
+    from ghrah_toolchain.init_generation import require_formal_generation, run_init_generation
 
-    Args:
-        target: ``resolve_boot_target`` 的解析结果。
-        no_webui: 不启动前端（也无浏览器）。
-        no_browser: 不打开浏览器。
-        subject_port / webui_port: 端口覆盖（默认取 distro.toml）。
-        stop_event: 外部停止信号（默认自建，并接管 SIGINT/SIGTERM）。
-        restore_snapshot: 救援数据回滚——恢复最近快照并重指 ``current``
-            到引导目标版本（要求目标经 ``--ref last-good`` 解析）。
-        yes: 跳过恢复前的交互二次确认（非交互 stdin 时必须提供）。
-        webui_dev: 前端走 pnpm dev 开发域（默认按目标形态：代目标静态
-            serve 基座 dist；过渡期 versions 树沿用旧 dev 路径）。
-        webui_dev_dir_arg: 开发域目录（显式 > ``[distro.repo].path`` 推导）。
-
-    Returns:
-        0：停止信号收到并完成逆序收束；1：OS 子进程意外退出（其余已收束）。
-    """
-    if restore_snapshot:
-        _perform_snapshot_restore(target, yes=yes)
-    elif not target.layout.current.exists() or target.layout.current.resolve() != target.tree:
-        # --ref last-good 救援且 current 指向他处：重指 current 到引导目标
-        # （OS cwd / webui / 自管 .pth 均经 current 段生效）
-        with acquire_distro_lock(target.layout.root):
-            repoint_current(target.layout.root, target.version)
-        logger.info("恢复启动：已将当前安装版本切换到 generations/%s", target.version)
-    data_root = resolve_data_root(target.layout, target.distro_toml)
-    ensure_data_dirs(data_root)
-    sport = subject_port if subject_port is not None else target.distro_toml.subject_port
-    wport = webui_port if webui_port is not None else target.distro_toml.webui_port
-    config = StackConfig(
-        host=os.environ.get("GHRAH_BOOT_HOST", DEFAULT_HOST),
-        subject_port=sport,
-        webui_port=wport,
-        open_browser=not no_browser and not no_webui,
+    info = require_formal_generation(target.tree)
+    return await run_init_generation(
+        target, info, stop_event=stop_event, on_ready=on_ready, on_details=on_init_details
     )
-    ensure_ability_dir(target.layout)
-    os_env = build_subject_env(
-        layout=target.layout,
-        data_root=data_root,
-        generation_id=target.version,
-        host=config.host,
-        port=sport,
-        user_env=target.distro_toml.environment,
-        webui_port=None if no_webui else wport,
-    )
-    # 形态判定装配：--webui-dev 显式走开发域；否则静态 serve 基座 dist。
-    webui_kwargs: dict[str, object] = {}
-    if not no_webui:
-        if webui_dev or webui_dev_dir_arg is not None:
-            webui_kwargs["webui_dir"] = webui_dev_dir(target, webui_dev_dir_arg)
-        else:
-            webui_kwargs["webui_static_root"] = webui_static_root(target)
-            webui_kwargs["webui_ws_url"] = config.subject_ws_url()
-    stack = BootStack(
-        config,
-        os_command=resolve_os_server(target.layout),
-        os_cwd=target.layout.current,
-        os_env=os_env,
-        **webui_kwargs,
-    )
-    logger.info(
-        "正在启动 %s，版本 %s（安装位置: %s；数据目录: %s；后端端口: %d）",
-        target.distro,
-        target.version,
-        target.tree,
-        data_root,
-        sport,
-    )
-    stop = stop_event or asyncio.Event()
-    loop = asyncio.get_running_loop()
-    installed: list[signal.Signals] = []
-    fallback_handlers = {}
-    signals = [signal.SIGINT, signal.SIGTERM]
-    if hasattr(signal, "SIGBREAK"):
-        signals.append(signal.SIGBREAK)
-    if hasattr(signal, "SIGHUP"):
-        signals.append(signal.SIGHUP)
-    for sig in signals:
-        try:
-            loop.add_signal_handler(sig, stop.set)
-            installed.append(sig)
-        except NotImplementedError, RuntimeError, ValueError:
-            try:
-                fallback_handlers[sig] = signal.signal(sig, lambda *_: stop.set())
-            except ValueError, OSError:
-                logger.debug("signal handler unavailable: %s", sig)
-    _write_boot_pid(target.layout.root)
-    try:
-        starting = asyncio.create_task(stack.start())
-        stopping = asyncio.create_task(stop.wait())
-        try:
-            await asyncio.wait((starting, stopping), return_when=asyncio.FIRST_COMPLETED)
-            if stop.is_set() and not starting.done():
-                starting.cancel()
-                await asyncio.gather(starting, return_exceptions=True)
-                return 0
-            await starting
-        finally:
-            stopping.cancel()
-            await asyncio.gather(stopping, return_exceptions=True)
-        if on_ready is not None:
-            on_ready()
-        try:
-            _update_last_good(target)
-        except Exception:
-            logger.warning("无法保存本次成功启动的版本记录，服务继续启动", exc_info=True)
-        while True:
-            if stop.is_set():
-                logger.info("收到停止请求，先停止前端，再停止后端")
-                return 0
-            proc = stack.os_process
-            if proc is not None and proc.poll() is not None:
-                logger.error(
-                    "后端进程意外退出（退出码: %s），正在停止其他相关进程", proc.returncode
-                )
-                return 1
-            frontend = getattr(stack, "webui_process", None)
-            if frontend is not None and frontend.poll() is not None:
-                logger.error(
-                    "前端进程异常退出（退出码: %s），正在停止其他相关进程", frontend.returncode
-                )
-                return 1
-            await asyncio.sleep(_SUPERVISOR_POLL_SECONDS)
-    finally:
-        for sig in installed:
-            try:
-                loop.remove_signal_handler(sig)
-            except NotImplementedError, RuntimeError, ValueError:
-                logger.debug("signal handler removal failed: %s", sig)
-        for sig, handler in fallback_handlers.items():
-            with contextlib.suppress(ValueError, OSError):
-                signal.signal(sig, handler)
-        try:
-            await asyncio.shield(stack.stop())
-        finally:
-            _clear_boot_pid(target.layout.root)
 
 
-# ── 救援与 known-good ──────────────────────────────────
-
-
-def _perform_snapshot_restore(target: BootTarget, *, yes: bool) -> None:
-    """恢复最近快照 → 重指 ``current`` 到引导目标版本（全程持锁，二次确认）。"""
-    distro_root = target.layout.root
-    with acquire_distro_lock(distro_root):
-        snaps = snapshot.list_snapshots(target.layout, target.distro_toml)
-        if not snaps:
-            raise ToolchainError("无快照可恢复（snapshots/ 为空）")
-        latest = snaps[-1]
-        if not yes:
-            if not sys.stdin.isatty():
-                raise ToolchainError("非交互环境：--restore-snapshot 需配合 --yes")
-            answer = input(
-                f"将恢复数据备份 {latest.name}，并将当前安装版本切换到 {target.version}；"
-                "备份之后的所有数据改动都将丢失。确认恢复？[y/N] "
-            )
-            if answer.strip().lower() not in ("y", "yes"):
-                raise ToolchainError("已取消快照恢复")
-        restored = snapshot.restore(target.layout, target.distro_toml, latest)
-        logger.info("数据备份已恢复: %s（备份时的安装版本: %s）", latest.name, restored or "未知")
-    repoint_current(distro_root, target.version)
-    logger.info("恢复启动：已将当前安装版本切换到 generations/%s", target.version)
+def restore_boot_snapshot(target: BootTarget, *, yes: bool) -> None:
+    """持有实例锁时恢复最近快照，确认之后再写入实例数据。"""
+    snaps = snapshot.list_snapshots(target.layout, target.distro_toml)
+    if not snaps:
+        raise ToolchainError("无快照可恢复（snapshots/ 为空）")
+    latest = snaps[-1]
+    if not yes:
+        if not sys.stdin.isatty():
+            raise ToolchainError("非交互环境：--restore-snapshot 需配合 --yes")
+        answer = input(
+            f"将恢复数据备份 {latest.name}，并将当前安装版本切换到 {target.version}；"
+            "备份之后的所有数据改动都将丢失。确认恢复？[y/N] "
+        )
+        if answer.strip().lower() not in ("y", "yes"):
+            raise ToolchainError("已取消快照恢复")
+    restored = snapshot.restore(target.layout, target.distro_toml, latest)
+    logger.info("数据备份已恢复: %s（备份时的安装版本: %s）", latest.name, restored or "未知")
 
 
 def _update_last_good(target: BootTarget) -> None:

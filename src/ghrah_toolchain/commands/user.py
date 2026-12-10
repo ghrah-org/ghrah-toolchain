@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from argparse import SUPPRESS
+
 
 def _target(parser):
     parser.add_argument("name", nargs="?", help="实例名（省略时使用已配置的默认实例）")
@@ -16,35 +18,13 @@ def _json(parser):
 def _install(parser):
     _target(parser)
     _json(parser)
-    parser.add_argument("--repo", "--from", dest="repo", help="本地 Git 路径或 HTTPS/SSH 仓库 URL")
-    parser.add_argument(
-        "--ref", help="源码版本：latest、branch:<名称>、tag:<名称> 或 commit:<提交编号>"
-    )
-    parser.add_argument("--version", help="安装版本的名称（默认使用所选源码提交的月份）")
-    parser.add_argument("--gate", help="运行环境检查级别（目前仅支持 basic，检查环境是否完整）")
-    parser.add_argument("--subject-port", type=int, default=4112, help="首装后端端口")
-    parser.add_argument("--webui-port", type=int, default=5173, help="首装前端端口")
-    parser.add_argument(
-        "--adopt-legacy-data", action="store_true", help="将安装目录顶层的旧数据迁入本实例"
-    )
+    parser.add_argument("--release", required=True, help="带正式运行描述的已构建发行版目录")
+    parser.add_argument("--requirements", help="发布代的锁定 Python 依赖清单")
 
 
 def _update(parser):
-    _target(parser)
-    parser.add_argument("--repo", help="本次更新使用的本地 Git 路径或远程 URL")
-    parser.add_argument(
-        "--source", "--ref", dest="source", help="本次更新使用的源码版本，不改变已保存的更新来源"
-    )
-    parser.add_argument("--gate", help="运行环境检查级别（目前仅支持 basic，检查环境是否完整）")
-    parser.add_argument(
-        "--check", action="store_true", help="只比较当前版本与本地记录中的所选源码提交，不执行更新"
-    )
-    _json(parser)
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument(
-        "--fetch", action="store_true", help="先同步远程源码（git fetch）；同步失败则停止更新"
-    )
-    group.add_argument("--no-fetch", action="store_true", help="本次不联网同步源码，使用本地记录")
+    _install(parser)
+    parser.add_argument("--check", action="store_true", help="只比较候选与当前安装代的标识")
 
 
 def _start(parser):
@@ -59,12 +39,7 @@ def _start(parser):
         "--restore-snapshot", action="store_true", help="恢复最近的数据备份，会丢失备份之后的改动"
     )
     parser.add_argument("--yes", action="store_true", help="确认恢复数据备份，不再询问")
-    parser.add_argument("--no-webui", action="store_true", help="只启动后端，不提供前端页面")
-    parser.add_argument(
-        "--webui-dev", action="store_true", help="使用前端开发服务器（需加 --foreground）"
-    )
-    parser.add_argument("--webui-dev-dir", help="前端 observer-web 源码目录（需加 --foreground）")
-    parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    parser.add_argument("--no-browser", action="store_true", help=SUPPRESS)
 
 
 def _stop(parser):
@@ -75,7 +50,6 @@ def _stop(parser):
 def _restart(parser):
     _stop(parser)
     _json(parser)
-    parser.add_argument("--no-webui", action="store_true", help="只启动后端，不提供前端页面")
 
 
 def _status(parser):
@@ -113,7 +87,7 @@ def register_user_commands(subparsers, handlers):
     commands = (
         ("install", ["create"], _install, "install", "按指定名称安装实例，完成后不自动启动"),
         ("update", [], _update, "update", "更新已停止的实例；先检查运行环境并备份已有数据"),
-        ("start", ["boot"], _start, "start", "后台启动并立即返回"),
+        ("start", [], _start, "start", "后台启动并立即返回"),
         ("stop", [], _stop, "stop", "停止实例及其相关进程；已停止时可重复执行"),
         ("restart", [], _restart, "restart", "停止成功后重新后台启动"),
         ("status", [], _status, "status", "查看安装版本、运行状态和访问地址"),
@@ -135,14 +109,15 @@ def register_user_commands(subparsers, handlers):
     _target(default)
     default.set_defaults(func=handlers["default"])
 
-    runtime = subparsers.add_parser("runtime", help="版本管理兼容入口")
-    runtime_subs = runtime.add_subparsers(dest="subcommand", required=True)
-    status = runtime_subs.add_parser("status")
-    _target(status)
-    status.set_defaults(func=handlers["runtime_status"])
-    update = runtime_subs.add_parser("update")
-    _update(update)
-    update.set_defaults(func=handlers["update"])
+    service = subparsers.add_parser("service", help="管理运行中实例的单个服务")
+    service.add_argument("--instance", dest="name", help=SUPPRESS)
+    service_ops = service.add_subparsers(dest="service_action", required=True)
+    for action in ("status", "start", "stop", "enable", "disable"):
+        operation = service_ops.add_parser(action)
+        if action != "status":
+            operation.add_argument("service_id")
+        _json(operation)
+        operation.set_defaults(func=handlers["service"])
 
     own = subparsers.add_parser("self", help="查看工具链信息、检查安装情况和修改默认设置")
     own_subs = own.add_subparsers(dest="self_command", required=True)

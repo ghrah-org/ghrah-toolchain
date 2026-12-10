@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import logging
 import os
@@ -16,19 +15,14 @@ import sys
 from pathlib import Path
 
 from ghrah_toolchain import __version__
-from ghrah_toolchain.adopt import adopt as adopt_legacy
-from ghrah_toolchain.adopt import detect_legacy
-from ghrah_toolchain.boot import resolve_boot_target, run_boot
 from ghrah_toolchain.build import build_artifacts, verify_artifacts
 from ghrah_toolchain.errors import RuntimeRefError, ToolchainError
 from ghrah_toolchain.layout import (
     BootToml,
     DistroLayout,
     DistroToml,
-    ensure_ability_dir,
     ghrah_root,
     list_distros,
-    render_distro_toml,
     resolve_distro_root,
 )
 from ghrah_toolchain.materialize import read_generation
@@ -41,31 +35,6 @@ def _default_distro(boot: BootToml) -> str:
     if boot.default and "/" in boot.default:
         return boot.default.split("/", 1)[0]
     return ""
-
-
-def _warn_legacy_data(root) -> None:
-    """检测顶层遗留数据 → 仅提示（认领走 ``install --adopt-legacy-data``）。"""
-    found = detect_legacy(root)
-    if found:
-        print(
-            f"[提示] 检测到 ~/.ghrah 顶层遗留数据: {', '.join(found)}；"
-            "如需将它们迁入本实例，请在安装时加上 --adopt-legacy-data",
-            file=sys.stderr,
-        )
-
-
-def _resolve_gate(args: argparse.Namespace, distro_toml: DistroToml) -> str:
-    """gate 优先级：``--gate`` > ``[distro.ref].gate`` > basic。"""
-    return args.gate or distro_toml.ref_gate or "basic"
-
-
-def _resolve_fetch(args: argparse.Namespace, distro_toml: DistroToml) -> bool:
-    """fetch 优先级：``--fetch``/``--no-fetch`` > ``[distro.ref].fetch_on_update`` > False。"""
-    if getattr(args, "fetch", False):
-        return True
-    if getattr(args, "no_fetch", False):
-        return False
-    return distro_toml.ref_fetch_on_update
 
 
 def _short(commit: str | None) -> str:
@@ -141,216 +110,32 @@ def _cmd_distro_list(args: argparse.Namespace) -> int:
 # ── install ─────────────────────────────────────────────────
 
 
+def _cmd_install_release(args: argparse.Namespace, *, update: bool) -> int:
+    from ghrah_toolchain.init_generation import install_release
+
+    name = _instance_name(args)
+    result = install_release(
+        DistroLayout(resolve_distro_root(name)),
+        Path(args.release),
+        update=update,
+        requirements=Path(args.requirements) if args.requirements else None,
+        check=getattr(args, "check", False),
+    )
+    if args.json or getattr(args, "check", False):
+        _print_result(result)
+    else:
+        print(f"[{name}] 已选择安装代 {result['generation']}，使用 ghrah distro start 启动")
+    return 0
+
+
 def _cmd_install(args: argparse.Namespace) -> int:
-    """安装发行版版本：建 distro.toml（首装）→ 门禁 → 快照 → 重指 → 写配置。"""
-    distro = _instance_name(args)
-    root = ghrah_root()
-    distro_root = resolve_distro_root(distro, root)
-    distro_toml = DistroToml.load(distro_root)
-    repo_arg = args.repo or os.environ.get("GHRAH_MONOREPO_ROOT")
-    if not distro_root.is_dir() or not (distro_toml.repo_path or distro_toml.repo_url):
-        if not repo_arg:
-            raise ToolchainError(
-                "首次安装请用 --repo/--from 指定源码仓库，或设置环境变量 GHRAH_MONOREPO_ROOT"
-            )
-        from ghrah_toolchain.repository import RepositorySource
-
-        location = RepositorySource.parse(repo_arg)
-        if not location.remote and not Path(location.location).is_dir():
-            raise ToolchainError(f"源码仓库不存在: {location.location}")
-        rendered = render_distro_toml(
-            name=distro,
-            repo_path="" if location.remote else location.location,
-            repo_url=location.location if location.remote else "",
-            fetch_on_update=location.remote,
-            source=args.ref or "latest",
-            gate=args.gate or "basic",
-            subject_port=args.subject_port,
-            webui_port=args.webui_port,
-            data_root="",
-            snapshot_keep=3,
-        )
-    else:
-        rendered = None
-        if args.subject_port != 4112 or args.webui_port != 5173:
-            raise ToolchainError("已有实例端口请通过 distro config set 修改")
-    from ghrah_toolchain.user_config import validate_value
-
-    validate_value("runtime.subject_port", args.subject_port)
-    validate_value("runtime.webui_port", args.webui_port)
-    if args.subject_port == args.webui_port:
-        raise ToolchainError("后端与前端端口不能相同")
-    RefSource.parse(args.ref or distro_toml.ref_source)
-    logging.getLogger().setLevel(logging.INFO)
-    print(f"[{distro}] 开始安装，构建与依赖准备可能需要数分钟……", flush=True, file=sys.stderr)
-    _warn_legacy_data(root)
-    manager = RuntimeRefManager(root=root, repo=args.repo)
-    entry = manager.ensure(
-        distro=distro,
-        update=False,
-        source=args.ref,
-        version=args.version,
-        gate=_resolve_gate(args, distro_toml),
-        initial_config=rendered,
-        fetch=(location.remote if rendered else distro_toml.ref_fetch_on_update),
-    )
-    # 首装即物化发行版级能力安装根：否则新实例没有 <distro>/ability，
-    # 安装器与观察端都只能看到"根不存在"，分不清是没装还是没配。
-    ability_root = ensure_ability_dir(DistroLayout(root=distro_root))
-    if args.adopt_legacy_data:
-        report = adopt_legacy(
-            DistroLayout(root=distro_root), DistroToml.load(distro_root), subject_port=None
-        )
-        if not report.noop:
-            print(
-                f"旧数据迁移完成：{len(report.adopted)} 项已移入实例数据目录；"
-                f"归档 {len(report.archived)} 项 → {report.legacy_dir}",
-                file=sys.stderr,
-            )
-            print(
-                "备份保留在 legacy/…/backup/，确认系统正常后可手动删除 legacy/ 目录",
-                file=sys.stderr,
-            )
-    if args.json:
-        _print_result(
-            {
-                "name": distro,
-                "generation": entry.version,
-                "commit": entry.commit,
-                "state": "installed",
-                "started": False,
-                "ability_root": str(ability_root),
-            }
-        )
-    else:
-        print(f"已安装 {entry.label}（源码提交: {entry.commit}），尚未启动。")
-        print(f"能力安装根: {ability_root}")
-        print(f"下一步: ghrah distro start {distro}")
-    return 0
-
-
-# ── runtime ──────────────────────────────────────────────────
-
-
-def _cmd_runtime_status(args: argparse.Namespace) -> int:
-    """引导菜单状态：current / 配置 source / 候选 commit（dry）/ 落后 / last_good。"""
-    boot = BootToml.load()
-    distro = getattr(args, "name", None) or args.distro or _default_distro(boot)
-    if not distro:
-        print("（尚未安装任何发行版：先 ghrah distro install NAME --repo PATH）")
-        return 0
-    distro_root = resolve_distro_root(distro)
-    layout = DistroLayout(root=distro_root)
-    distro_toml = DistroToml.load(distro_root)
-    manager = RuntimeRefManager()
-    try:
-        current = manager.resolve(distro)
-    except RuntimeRefError as e:
-        print(f"[{distro}] 未找到当前使用的安装版本（{e}）")
-        current = None
-    if current is not None:
-        print(f"[{distro}] 当前使用: {current.label}（源码提交: {current.commit}）")
-    entries = [e for e in manager.list_entries() if e.distro == distro]
-    print(
-        f"[{distro}] 已构建的源码版本（@ 后为提交编号）: "
-        + (
-            ", ".join(f"{e.version}@{_short(e.commit)}" for e in entries if e.kind == "version")
-            or "（无）"
-        )
-    )
-    gens = [e for e in entries if e.kind == "generation"]
-    if gens or layout.list_generations():
-        print(f"[{distro}] 可运行的安装版本: " + (", ".join(_entry_text(e) for e in gens) or "无"))
-    print(
-        f"[{distro}] 更新来源: {distro_toml.ref_source}；检查级别: {distro_toml.ref_gate}；"
-        f"更新前同步远程源码: {'是' if distro_toml.ref_fetch_on_update else '否'}"
-    )
-    try:
-        repo = manager._resolve_repo(distro_root, distro_toml)
-        candidate = manager._resolve_candidate(
-            RefSource.parse(distro_toml.ref_source), fetch=False, repo=repo
-        )
-        if current is not None and current.commit == candidate:
-            print(f"[{distro}] 所选源码提交: {candidate}（与当前相同；未同步远程源码）")
-        else:
-            print(
-                f"[{distro}] 所选源码提交: {candidate}（与当前不同；"
-                f"用 ghrah distro update {distro} 更新；未同步远程源码）"
-            )
-    except RuntimeRefError as e:
-        print(f"[{distro}] 无法确定要使用的源码提交: {e}")
-    lg = layout.last_good
-    lg_ver = "-"
-    if lg.is_symlink() or lg.exists():
-        try:
-            lg_ver = lg.resolve().name
-        except OSError, RuntimeError:
-            lg_ver = "-"
-    print(f"[{distro}] 上次成功启动: {boot.last_good or '无记录'}（本实例记录: {lg_ver}）")
-    return 0
+    """安装已构建的正式发行版。"""
+    return _cmd_install_release(args, update=False)
 
 
 def _cmd_runtime_update(args: argparse.Namespace) -> int:
-    """前移引导菜单：``ensure(update=True)``（门禁 → 快照 → 重指 → 按需 sync）。"""
-    distro = _instance_name(args)
-    distro_toml = DistroToml.load(resolve_distro_root(distro))
-    manager = RuntimeRefManager(repo=args.repo)
-    if args.check:
-        if args.fetch:
-            raise ToolchainError(
-                "--check 仅比较本地记录，不能同时使用 --fetch；"
-                "如需同步远程源码，请单独执行 git fetch"
-            )
-        current = manager.resolve(distro)
-        candidate = manager._resolve_candidate(
-            RefSource.parse(args.source or distro_toml.ref_source),
-            fetch=False,
-            repo=manager._resolve_repo(resolve_distro_root(distro), distro_toml),
-        )
-        data = {
-            "name": distro,
-            "current": current.commit,
-            "candidate": candidate,
-            "update_available": candidate != current.commit,
-        }
-        if args.json:
-            _print_result(data)
-        else:
-            print(
-                f"[{distro}] 当前源码提交: {current.commit}；所选源码提交: {candidate}；"
-                f"{'与当前不同，可执行更新' if data['update_available'] else '已是所选提交'}"
-                "（仅比较本地记录，未同步远程源码）"
-            )
-        return 0
-    logging.getLogger().setLevel(logging.INFO)
-    print(
-        f"[{distro}] 开始更新（实例需停止），将检查运行环境并备份已有数据……",
-        flush=True,
-        file=sys.stderr,
-    )
-    entry = manager.ensure(
-        distro=distro,
-        update=True,
-        fetch=_resolve_fetch(args, distro_toml),
-        source=args.source,
-        gate=_resolve_gate(args, distro_toml),
-    )
-    if args.json:
-        _print_result(
-            {
-                "name": distro,
-                "generation": entry.version,
-                "commit": entry.commit,
-                "state": "installed",
-                "started": False,
-            }
-        )
-    else:
-        print(f"已切换到 {entry.label}（源码提交: {entry.commit}），尚未启动。")
-    return 0
-
-
-# ── build ────────────────────────────────────────────────────
+    """用已预检的正式发布目录更新停止的实例。"""
+    return _cmd_install_release(args, update=True)
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
@@ -363,6 +148,36 @@ def _cmd_build(args: argparse.Namespace) -> int:
         raise ToolchainError(f"源码仓库路径不存在: {repo}")
     source = RefSource.parse(args.ref)
     commit = RuntimeRefManager()._resolve_candidate(source, fetch=False, repo=repo)  # noqa: SLF001
+    if args.distribution_manifest is not None:
+        from ghrah_toolchain.distribution_build import build_distribution
+
+        if not args.out or args.no_verify:
+            raise ToolchainError("新版发行版构建需要 --out，并且必须验证产物")
+        out_dir = Path(args.out).expanduser()
+        cache = (
+            None
+            if args.no_cache
+            else Path(args.cache_dir).expanduser()
+            if args.cache_dir
+            else ghrah_root() / ".cache" / "component-build-v1"
+        )
+        plan = build_distribution(
+            repo, commit, args.distribution_manifest, out_dir, cache_dir=cache
+        )
+        print(f"发行版构建完成: {plan['id']} {plan['version']} → {out_dir / 'runtime-plan.json'}")
+        print(f"增量构建回执: {out_dir / 'build-receipt.json'}")
+        return 0
+    if args.no_cache or args.cache_dir:
+        raise ToolchainError("--no-cache 和 --cache-dir 仅用于新版发行版构建")
+    if args.component_manifest is not None:
+        from ghrah_toolchain.component_build import build_component
+
+        if not args.out or args.no_verify:
+            raise ToolchainError("组件构建需要 --out，并且必须验证产物")
+        out_dir = Path(args.out).expanduser()
+        record = build_component(repo, commit, args.component_manifest, out_dir)
+        print(f"组件构建完成: {record['id']} {record['version']} → {out_dir}")
+        return 0
     out_dir = Path(args.out).expanduser() if args.out else repo / "dist" / "toolchain" / commit[:7]
     result = build_artifacts(repo, commit, out_dir=out_dir, distro=args.distro)
     print(f"构建完成: {result.out_dir}")
@@ -388,39 +203,25 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
 
 def _cmd_boot(args: argparse.Namespace) -> int:
-    """引导：解析目标 →（救援：恢复快照/重指）→ spawn OS（+ 前端）→ 监督。"""
+    """通过同一具名管理会话启动当前代或正式恢复代。"""
     if args.restore_snapshot and args.ref != "last-good":
-        raise ToolchainError("--restore-snapshot 需配合 --ref last-good（数据回滚救援）")
-    if args.no_webui and (args.webui_dev or args.webui_dev_dir):
-        raise ToolchainError("--no-webui 不能与 --webui-dev 或 --webui-dev-dir 同时使用")
+        raise ToolchainError("--restore-snapshot 需配合 --ref last-good")
+    if args.ref and not args.foreground:
+        raise ToolchainError("恢复启动需显式使用 --foreground")
     from ghrah_toolchain.instances import start_instance
 
-    name = _instance_name(args)
-    if not args.foreground:
-        if args.ref or args.restore_snapshot or args.webui_dev or args.webui_dev_dir:
-            raise ToolchainError("救援或前端开发模式需显式使用 --foreground")
-        resolve_boot_target(name, args.version)
-        state = start_instance(name, no_webui=args.no_webui)
-        _print_state(state, args.json)
-        return 0
-    if not (args.ref or args.restore_snapshot or args.webui_dev or args.webui_dev_dir):
-        result = start_instance(name, no_webui=args.no_webui, foreground=True)
-        if isinstance(result, dict):
-            _print_state(result, args.json)
-            return 0
-        return result
-    target = resolve_boot_target(name, args.version, ref=args.ref)
-    return asyncio.run(
-        run_boot(
-            target,
-            no_webui=args.no_webui,
-            no_browser=args.no_browser,
-            restore_snapshot=args.restore_snapshot,
-            yes=args.yes,
-            webui_dev=args.webui_dev,
-            webui_dev_dir_arg=args.webui_dev_dir,
-        )
+    result = start_instance(
+        _instance_name(args),
+        foreground=args.foreground,
+        version=args.version,
+        ref=args.ref,
+        restore_snapshot=args.restore_snapshot,
+        yes=args.yes,
     )
+    if isinstance(result, dict):
+        _print_state(result, args.json)
+        return 0
+    return result
 
 
 def _cmd_stop(args: argparse.Namespace) -> int:
@@ -503,12 +304,40 @@ def _print_result(data: dict, scope: str = "user") -> None:
     )
 
 
+def _cmd_service(args: argparse.Namespace) -> int:
+    from ghrah_toolchain.instances import instance_status
+    from ghrah_toolchain.layout import resolve_distro_root
+    from ghrah_toolchain.service_control import request_service
+
+    name = _instance_name(args)
+    state = instance_status(name)
+    if state["state"] != "running":
+        raise ToolchainError(f"[{name}] 实例未运行")
+    endpoint = state.get("init", {}).get("control_socket")
+    if not isinstance(endpoint, str):
+        raise ToolchainError(f"[{name}] 运行记录没有服务管理套接字")
+    service = getattr(args, "service_id", None)
+    try:
+        result = request_service(
+            endpoint, args.service_action, service, instance_root=resolve_distro_root(name)
+        )
+    except (ValueError, OSError, ToolchainError) as exc:
+        raise ToolchainError(f"[{name}] {service + ': ' if service else ''}{exc}") from exc
+    if args.json:
+        _print_result({"instance": name, "service": service, "result": result})
+    else:
+        print(f"[{name}] {service or '服务状态'}")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     from ghrah_toolchain.instances import instance_status
 
     name = _instance_name(args)
-    state = instance_status(name)
+    state = instance_status(name, live=True)
     layout = DistroLayout(resolve_distro_root(name))
+    entry = None
     try:
         entry = RuntimeRefManager().resolve(name)
         state["installation"] = {
@@ -519,10 +348,19 @@ def _cmd_status(args: argparse.Namespace) -> int:
     except RuntimeRefError as exc:
         state["installation"] = {"state": "incomplete", "error": str(exc)}
     config = DistroToml.load(layout.root)
-    state["addresses"] = {
+    addresses = {
         "subject": f"http://127.0.0.1:{config.subject_port}",
         "webui": f"http://127.0.0.1:{config.webui_port}",
     }
+    if entry is not None:
+        info = read_generation(entry.path)
+        if info and info.runtime_plan_sha256:
+            addresses = {
+                "observer": item["details"]["observer_url"]
+                for item in state.get("init", {}).get("services", {}).values()
+                if item.get("details", {}).get("observer_url")
+            }
+    state["addresses"] = addresses
     state["health"] = "not-probed"
     if args.json:
         _print_result(state)
@@ -533,9 +371,12 @@ def _cmd_status(args: argparse.Namespace) -> int:
             print(f"安装版本: {installation['generation']}（源码提交: {installation['commit']}）")
         else:
             print(f"安装不完整: {installation['error']}")
-        print(f"前端页面: {state['addresses']['webui']}")
-        print(f"后端接口: {state['addresses']['subject']}")
-        print("以上地址来自配置，本次未检查服务是否可访问。")
+        if "webui" in addresses:
+            print(f"前端页面: {addresses['webui']}")
+            print(f"后端接口: {addresses['subject']}")
+            print("以上地址来自配置，本次未检查服务是否可访问。")
+        elif "observer" in addresses:
+            print(f"Observer: {addresses['observer']}")
         if state.get("error"):
             print(f"最近错误: {state['error']}")
     return 0
@@ -546,7 +387,7 @@ def _cmd_restart(args: argparse.Namespace) -> int:
 
     name = _instance_name(args)
     stop_instance(name, timeout=args.timeout)
-    _print_state(start_instance(name, no_webui=args.no_webui), args.json)
+    _print_state(start_instance(name), args.json)
     return 0
 
 
@@ -626,28 +467,57 @@ def _cmd_self_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_manifest(args: argparse.Namespace) -> int:
-    from ghrah_toolchain.manifest import load_manifest
-    from ghrah_toolchain.release import plan_release
+def _manifest_scope(args: argparse.Namespace) -> str:
+    for scope in ("component", "service", "distribution"):
+        if getattr(args, f"{scope}_manifest") is not None:
+            return scope
+    return "workspace"
 
-    manifest = load_manifest(args.manifest_path)
-    for name, declaration in manifest.data["distro"].items():
-        if "release" in declaration:
-            plan_release(manifest, name)
+
+def _cmd_manifest(args: argparse.Namespace) -> int:
+    scope = _manifest_scope(args)
+    if scope == "component":
+        from ghrah_toolchain.component import load_component
+
+        path = args.component_manifest.expanduser().resolve()
+        data = load_component(args.component_manifest).metadata()
+    elif scope == "service":
+        from ghrah_toolchain.service import load_service
+
+        path = args.service_manifest.expanduser().resolve()
+        data = load_service(path)
+    elif scope == "distribution":
+        from ghrah_toolchain.distribution import load_distribution
+
+        manifest = load_distribution(args.distribution_manifest)
+        path, data = manifest.path, manifest.metadata()
+    else:
+        from ghrah_toolchain.manifest import load_manifest
+        from ghrah_toolchain.release import plan_release
+
+        manifest = load_manifest(args.manifest_path)
+        for name, declaration in manifest.data["distro"].items():
+            if "release" in declaration:
+                plan_release(manifest, name)
+        path, data = manifest.path, manifest.metadata()
     if args.json or args.command == "metadata":
         print(
             json.dumps(
                 {
                     "schema": 1,
-                    "scope": "workspace",
-                    "data": manifest.metadata(),
+                    "scope": scope,
+                    "data": data,
                     "diagnostics": [],
                 },
                 ensure_ascii=False,
             )
         )
     else:
-        print(f"配置文件检查通过: {manifest.path}")
+        print(f"配置文件检查通过: {path}")
+        if scope == "distribution":
+            pending = data["unresolved_components"] + data["unresolved_service_definitions"]
+            if pending:
+                print(f"待核对交付物的引用: {', '.join(sorted(set(pending)))}")
         print("本次仅检查配置，未启动组件或设置组件连接，也未授予 Agent 权限。")
     return 0
 
@@ -728,10 +598,12 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
 
     for command in ("check", "metadata"):
-        manifest = subparsers.add_parser(
-            command, help="检查或查看 ghrah.toml 中的组件配置（无需联网）"
-        )
-        manifest.add_argument("--manifest-path", type=Path)
+        manifest = subparsers.add_parser(command, help="离线检查或查看清单")
+        source = manifest.add_mutually_exclusive_group()
+        source.add_argument("--manifest-path", type=Path, help="工作区 ghrah.toml")
+        source.add_argument("--component-manifest", type=Path, help="组件清单 Schema 2 或 3")
+        source.add_argument("--service-manifest", type=Path, help="独立服务定义 Schema 1")
+        source.add_argument("--distribution-manifest", type=Path, help="发行版源清单 Schema 3")
         manifest.add_argument("--json", action="store_true")
         manifest.set_defaults(func=_cmd_manifest)
 
@@ -746,11 +618,11 @@ def _build_parser() -> argparse.ArgumentParser:
             "stop": _cmd_stop,
             "restart": _cmd_restart,
             "status": _cmd_status,
+            "service": _cmd_service,
             "list": _cmd_distro_list,
             "logs": _cmd_logs,
             "config": _cmd_config,
             "default": _cmd_default,
-            "runtime_status": _cmd_runtime_status,
             "self_status": _cmd_self_status,
             "doctor": _cmd_doctor,
         },
@@ -775,10 +647,16 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="跳过构建后的检查（默认检查 Python 包能否导入、启动程序是否存在）",
     )
-    build.add_argument(
+    build_source = build.add_mutually_exclusive_group()
+    build_source.add_argument(
         "--distro",
         help="发行版名（不是实例名；省略时使用 ghrah.toml 的 workspace.default_distro）",
     )
+    build_source.add_argument("--component-manifest", help="所选提交中相对仓根的组件 TOML")
+    build_source.add_argument("--distribution-manifest", help="所选提交中相对仓根的发行版 TOML")
+    build_cache = build.add_mutually_exclusive_group()
+    build_cache.add_argument("--cache-dir", help="新版发行版的本地组件制品缓存")
+    build_cache.add_argument("--no-cache", action="store_true", help="新版发行版强制全量构建")
     build.set_defaults(func=_cmd_build)
 
     dev = subparsers.add_parser("dev", help="构建本地代码并启动开发服务")
@@ -806,9 +684,34 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _service_argv(argv: list[str]) -> list[str]:
+    # 整实例命令允许实例名 service，后面的选项仍归原命令解析。
+    prefix = next((index for index, arg in enumerate(argv) if arg not in ("-v", "--verbose")), 0)
+    command = argv[prefix:]
+    if len(command) >= 3 and command[0] == "distro" and command[2] == "service":
+        target = command[1]
+        whole = target in {
+            "install",
+            "create",
+            "update",
+            "start",
+            "stop",
+            "restart",
+            "status",
+            "logs",
+            "list",
+            "ps",
+            "config",
+            "default",
+        }
+        if not whole or (len(command) > 3 and not command[3].startswith("-")):
+            return [*argv[:prefix], "service", f"--instance={target}", *command[3:]]
+    return argv
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_service_argv(sys.argv[1:] if argv is None else argv))
     logging.basicConfig(
         level=logging.DEBUG if getattr(args, "verbose", False) else logging.WARNING,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -834,7 +737,7 @@ def main(argv: list[str] | None = None) -> int:
                     {
                         "schema": 1,
                         "scope": (
-                            "workspace"
+                            _manifest_scope(args)
                             if args.command in {"check", "metadata"}
                             else "toolchain"
                             if args.command == "self"

@@ -26,7 +26,7 @@ import ctypes
 import os
 from pathlib import Path
 
-from ghrah_toolchain.errors import WinProcError
+from ghrah_toolchain.errors import ToolchainError, WinProcError
 
 __all__ = ["create_junction", "pid_alive", "process_image", "repoint_dir_link"]
 
@@ -42,6 +42,25 @@ try:  # Windows-only 标准库模块；Linux 上 import 即失败
     import _winapi
 except ImportError:  # pragma: no cover - 平台相关
     _winapi = None
+
+
+def venv_base_interpreter(interpreter: Path, environment: dict[str, str]) -> Path:
+    """恢复虚拟环境同时直接启动基础解释器，使进程句柄指向实际执行者。"""
+    config = interpreter.parent.parent / "pyvenv.cfg"
+    try:
+        settings = dict(
+            (key.strip(), value.strip())
+            for line in config.read_text(encoding="utf-8").splitlines()
+            if "=" in line
+            for key, value in [line.split("=", 1)]
+        )
+        executable = Path(settings["home"]) / "python.exe"
+    except (OSError, KeyError) as exc:
+        raise ToolchainError(f"无法解析安装代的 Windows 解释器：{config}") from exc
+    if not executable.is_absolute() or not executable.is_file():
+        raise ToolchainError(f"安装代的 Windows 基础解释器不可用：{executable}")
+    environment["__PYVENV_LAUNCHER__"] = str(interpreter)
+    return executable
 
 
 def _get_kernel32() -> ctypes.WinDLL | None:
