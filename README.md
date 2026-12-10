@@ -13,41 +13,6 @@ CLI入口为`ghrah`
 
 **从源码仓库安装／更新需要系统 Git**，以及构建所需的 uv、pnpm 和 Node。Git 不需要成为所有用户命令的依赖：已安装实例的 start/stop/status/logs 直接使用安装产物。缺少 Git 时源码安装会给出提示，`self doctor` 可查看依赖路径；工具链不自动安装系统 Git。
 
-## 安装已验收的 v0.3.0 候选
-
-从同一次成功的 Linux x86_64 发行版验收运行下载 `release-toolchain`、`release-summary` 和整仓包 `release-full`。以下命令以 [已验收批次 48369066572](https://github.com/ghrah-org/ghrah-monorepo/actions/runs/48369066572) 为例。通过网页下载时，将三个 ZIP 分别解到下列同名目录。
-
-```sh
-distro=full
-gh run download 48369066572 -R ghrah-org/ghrah-monorepo \
-  -n release-toolchain -n release-summary -n "release-$distro" -D candidate
-summary=candidate/release-summary/release-summary.json
-tool=candidate/release-toolchain
-package="candidate/release-$distro"
-wheel=$(jq -er '.toolchain.wheel' "$summary")
-archive=$(jq -er --arg id "$distro" '.distributions[] | select(.id == $id) | .archive' "$summary")
-
-printf '%s  %s\n' "$(jq -er '.toolchain.wheel_sha256' "$summary")" "$tool/$wheel" \
-  "$(jq -er '.toolchain.requirements_sha256' "$summary")" "$tool/requirements.txt" \
-  "$(jq -er --arg id "$distro" '.distributions[] | select(.id == $id) | .archive_sha256' "$summary")" "$package/$archive" \
-  | sha256sum -c --strict
-
-python_version=$(jq -er '.toolchain.python' "$summary")
-uv venv --python "$python_version" candidate/tool-env
-uv pip sync --python candidate/tool-env/bin/python --require-hashes "$tool/requirements.txt"
-uv pip install --python candidate/tool-env/bin/python --no-deps "$tool/$wheel"
-uv pip check --python candidate/tool-env/bin/python
-
-mkdir "candidate/$distro"
-tar -C "candidate/$distro" -xzf "$package/$archive"
-ghrah=candidate/tool-env/bin/ghrah
-"$ghrah" distro install "$distro" --release "candidate/$distro"
-"$ghrah" distro start "$distro"
-"$ghrah" distro status "$distro" --json
-```
-
-摘要检查失败时应停止安装。状态进入 `running` 后，访问 `data.addresses.observer`。使用 `"$ghrah" distro logs "$distro" --tail 100` 读取日志，使用 `"$ghrah" distro stop "$distro"` 停机。`full` 和 `agent-room` 首次启动需要在本机 Agentconf 中准备组件引用的模型端点。发行包安装还需要能够取得 `runtime-requirements.txt` 锁定的第三方依赖。Actions 候选制品按 GitHub 保留期限提供。
-
 ## 从源码安装工具链用于开发
 
 先克隆本仓库并安装依赖。
@@ -68,7 +33,7 @@ ghrah --version
 
 `uv run ghrah` 使用项目内 `.venv` 的解释器；在受限环境（沙箱、受控终端等）下它只能写工作区，写 `~/.ghrah` 会报 `Permission denied`——`dev` 起服失败时会直接给出这条提示。
 
-从源码构建的发布目录同样可以安装。
+当前 ghrah 运行时组件只支持从 monorepo 源码安装。构建上游主发行版 `ghrah` 时，工具链从指定 Git 提交构建所选组件，再将本地生成的发布目录安装为具名实例。下例的 `local` 是本地实例名。
 
 ```sh
 ghrah distro install local --release /path/to/release
