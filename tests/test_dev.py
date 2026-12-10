@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import subprocess
 import tomllib
 from pathlib import Path
@@ -14,12 +15,33 @@ import pytest
 
 from ghrah_toolchain import dev
 from ghrah_toolchain.boot import BootTarget
+from ghrah_toolchain.errors import ToolchainError
 from ghrah_toolchain.layout import DistroLayout, DistroToml
 from ghrah_toolchain.materialize import CATALOG_FILE, GENERATION_TOML
 
 
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def _init_repo(tmp_path: Path, name: str = "repo") -> Path:
+    repo = tmp_path / name
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    return repo
+
+
+def _menu_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str, *installed: str
+) -> Path:
+    """只含 boot.toml 的安装域；同时把 dev 的根解析钉到它。"""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "boot.toml").write_text(content, encoding="utf-8")
+    for name in installed:
+        (home / name).mkdir()
+    monkeypatch.setattr(dev, "ghrah_root", lambda: home)
+    return home
 
 
 def _target(tmp_path: Path, repo: Path) -> BootTarget:
@@ -51,6 +73,111 @@ def test_dev_accepts_linked_worktree(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert (linked / ".git").is_file()
     monkeypatch.setattr(dev, "resolve_boot_target", lambda *_: _target(tmp_path, linked))
     assert dev._resolve_context(argparse.Namespace(distro="local-instance")).repo == linked
+
+
+def test_snapshot_worktree_takes_uncommitted_and_untracked_files(tmp_path: Path) -> None:
+    """构建源是工作树而不是提交：未提交改动与新文件都要进快照，被忽略的文件不进。"""
+    repo = _init_repo(tmp_path)
+    pkg = repo / "pkg"
+    pkg.mkdir()
+    (pkg / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("ignored.py\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(
+        repo,
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-qm",
+        "init",
+    )
+    (pkg / "mod.py").write_text("VALUE = 2\n", encoding="utf-8")  # 未提交改动
+    (pkg / "new.py").write_text("NEW = 1\n", encoding="utf-8")  # 未跟踪新文件
+    (pkg / "ignored.py").write_text("IGNORED = 1\n", encoding="utf-8")
+
+    dst = tmp_path / "src"
+    dev._snapshot_worktree(repo, dst)
+
+    assert (dst / "pkg" / "mod.py").read_text(encoding="utf-8") == "VALUE = 2\n"
+    assert (dst / "pkg" / "new.py").read_text(encoding="utf-8") == "NEW = 1\n"
+    assert not (dst / "pkg" / "ignored.py").exists()
+
+
+def test_pick_distro_uses_installed_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """default 指向真实例时直接用，不告警。"""
+    _menu_home(tmp_path, monkeypatch, 'default = "real/2026.11"\n', "real")
+    with caplog.at_level(logging.WARNING, logger="ghrah_toolchain.dev"):
+        assert dev._pick_distro(None) == "real"
+    assert not caplog.records
+
+
+def test_pick_distro_skips_dead_menu_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """boot.toml 指向被删掉的发行版：跳到下一个已装条目并告警，而不是让 dev 失败。"""
+    _menu_home(
+        tmp_path,
+        monkeypatch,
+        'default = "dev/2026.11-57a404a"\nlast_good = "myVersion/2026.11-91d3238"\n',
+        "myVersion",
+    )
+    with caplog.at_level(logging.WARNING, logger="ghrah_toolchain.dev"):
+        assert dev._pick_distro(None) == "myVersion"
+    assert "default='dev/2026.11-57a404a'" in caplog.text
+
+
+def test_pick_distro_explicit_wins_even_when_menu_is_dead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _menu_home(tmp_path, monkeypatch, 'default = "dev/2026.11"\n', "local")
+    assert dev._pick_distro("local") == "local"
+
+
+def test_pick_distro_all_entries_dead_lists_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """菜单全悬空且未指定 --distro：报错要列出可选项与出路。"""
+    _menu_home(
+        tmp_path,
+        monkeypatch,
+        'default = "dev/2026.11-57a404a"\nfallback = "dev/2026.11"\n',
+        "local",
+        "myVersion",
+    )
+    with pytest.raises(ToolchainError, match="无法确定 dev 要挂载的实例"):
+        dev._pick_distro(None)
+    with pytest.raises(ToolchainError, match="local、myVersion") as excinfo:
+        dev._pick_distro(None)
+    assert "--distro" in str(excinfo.value)
+
+
+def test_resolve_context_delegates_fallback_distro(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """default 悬空时，dev 把菜单里可用的实例名交给 resolve_boot_target。"""
+    repo = _init_repo(tmp_path)
+    _menu_home(
+        tmp_path,
+        monkeypatch,
+        'default = "dev/2026.11-57a404a"\nlast_good = "myVersion/2026.11-91d3238"\n',
+        "myVersion",
+    )
+    seen: dict[str, object] = {}
+
+    def fake_resolve(distro: str, version: str | None, **_: object) -> BootTarget:
+        seen["args"] = (distro, version)
+        return _target(tmp_path, repo)
+
+    monkeypatch.setattr(dev, "resolve_boot_target", fake_resolve)
+    ctx = dev._resolve_context(argparse.Namespace(distro=None))
+    assert seen["args"] == ("myVersion", None)
+    assert ctx.repo == repo
 
 
 def test_dev_refreshes_catalog_for_full_incremental_and_declaration_only_runs(

@@ -784,23 +784,23 @@ def _build_parser() -> argparse.ArgumentParser:
     dev = subparsers.add_parser("dev", help="构建本地代码并启动开发服务")
     dev_sub = dev.add_subparsers(dest="subcommand")
     dev_status = dev_sub.add_parser("status", help="查看本地代码有哪些改动，以及开发服务是否运行")
-    dev_status.add_argument("--distro", help="实例名（省略时使用 boot.toml 中的默认实例）")
+    dev_status.add_argument("--distro", help="实例名（省略时取 boot.toml 中第一个已安装的引导项）")
     dev_status.set_defaults(func=_cmd_dev)
     dev_run = dev_sub.add_parser(
         "run", aliases=["up"], help="构建后在当前终端启动服务（已运行则先停止，等端口释放后重启）"
     )
-    dev_run.add_argument("--distro", help="实例名（省略时使用 boot.toml 中的默认实例）")
+    dev_run.add_argument("--distro", help="实例名（省略时取 boot.toml 中第一个已安装的引导项）")
     dev_run.add_argument("--no-restart", action="store_true", help="只构建/升级，不启动服务")
     dev_run.add_argument("--full", action="store_true", help="重新构建全部内容，即使代码没有改动")
     dev_run.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     dev_run.set_defaults(func=_cmd_dev)
     dev_stop = dev_sub.add_parser("stop", aliases=["down"], help="停止开发服务及其相关进程")
-    dev_stop.add_argument("--distro", help="实例名（省略时使用 boot.toml 中的默认实例）")
+    dev_stop.add_argument("--distro", help="实例名（省略时取 boot.toml 中第一个已安装的引导项）")
     dev_stop.set_defaults(func=_cmd_dev)
     dev_reset = dev_sub.add_parser(
         "reset", help="删除 .dev 中的开发构建文件和运行环境，下次重新构建"
     )
-    dev_reset.add_argument("--distro", help="实例名（省略时使用 boot.toml 中的默认实例）")
+    dev_reset.add_argument("--distro", help="实例名（省略时取 boot.toml 中第一个已安装的引导项）")
     dev_reset.set_defaults(func=_cmd_dev)
 
     return parser

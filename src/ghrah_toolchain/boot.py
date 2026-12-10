@@ -44,6 +44,7 @@ from ghrah_toolchain.layout import (
     ensure_ability_dir,
     ensure_data_dirs,
     ghrah_root,
+    list_distros,
     resolve_data_root,
 )
 from ghrah_toolchain.lifecycle import DEFAULT_HOST, BootStack, StackConfig, port_in_use
@@ -246,7 +247,15 @@ def resolve_boot_target(
         raise ToolchainError("未指定发行版：提供 --distro 或在 boot.toml 设置 default")
     distro_root = base / distro
     if not distro_root.is_dir():
-        raise ToolchainError(f"发行版未安装: {distro}（{distro_root} 不存在）")
+        # 悬空的引导项（boot.toml 指向已删除的目录）与"从未安装"是两种处置：
+        # 前者是菜单脏数据，后者要先安装。报出名称来源与候选，避免只留一个发行版名。
+        origin = "--distro" if distro_arg else "boot.toml 的 default"
+        installed = "、".join(list_distros(base)) or "无"
+        raise ToolchainError(
+            f"发行版未安装: {distro}（{distro_root} 不存在；该名称来自 {origin}）。"
+            f"已安装的实例: {installed}；请用 --distro <实例名> 指定，"
+            "或用 ghrah distro default <实例名> 修正默认项"
+        )
     layout = DistroLayout(root=distro_root)
     if ref == _LAST_GOOD_REF:
         tree = _resolve_last_good_tree(layout, boot, distro)

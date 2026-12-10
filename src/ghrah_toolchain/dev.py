@@ -70,10 +70,13 @@ from ghrah_toolchain.build import (
 from ghrah_toolchain.catalog import build_catalog
 from ghrah_toolchain.errors import BuildError, ToolchainError
 from ghrah_toolchain.layout import (
+    BootToml,
     DistroLayout,
     DistroToml,
     ensure_ability_dir,
     ensure_data_dirs,
+    ghrah_root,
+    list_distros,
     resolve_data_root,
 )
 from ghrah_toolchain.lifecycle import DEFAULT_HOST, BootStack, StackConfig, port_in_use
@@ -285,14 +288,61 @@ class DevContext:
         return self.dev_root / ARTIFACTS
 
 
+_MENU_KEYS = ("default", "last_good", "fallback")
+
+
+def _pick_distro(explicit: str | None) -> str:
+    """确定 dev 挂载的实例：``--distro`` > 引导菜单里第一个确实已安装的条目。
+
+    dev 只借实例的配置（端口/数据盘/能力根）与 ``.dev/`` 命名空间，既不重指
+    ``current`` 也不写 ``boot.toml``——所以菜单里一个悬空条目（boot.toml 指向
+    被删掉的发行版）不该让 dev 直接失败：按 default → last_good → fallback
+    顺序跳过不存在的目录并告警，全部不可用才报错并列出可选项。
+
+    Args:
+        explicit: ``--distro`` 指定的实例名（最高优先级，原样返回）。
+
+    Returns:
+        要挂载的实例名。
+
+    Raises:
+        ToolchainError: 引导项全部指向未安装的发行版，且未显式指定实例。
+    """
+    if explicit:
+        return explicit
+    base = ghrah_root()
+    boot = BootToml.load(base)
+    skipped: list[str] = []
+    for key in _MENU_KEYS:
+        value = getattr(boot, key)
+        name = value.split("/", 1)[0] if value and "/" in value else ""
+        if name and (base / name).is_dir():
+            if skipped:
+                logger.warning(
+                    "boot.toml 的 %s 指向未安装的发行版，dev 改用 %s 的 %s",
+                    "、".join(skipped),
+                    key,
+                    name,
+                )
+            return name
+        if name:
+            skipped.append(f"{key}={value!r}")
+    installed = "、".join(list_distros(base)) or "无"
+    detail = "、".join(skipped) or "引导项为空"
+    raise ToolchainError(
+        f"无法确定 dev 要挂载的实例：boot.toml 的引导项都指向未安装的发行版（{detail}）。"
+        f"已安装的实例: {installed}；请用 --distro <实例名> 指定要用的实例"
+    )
+
+
 def _resolve_context(args: argparse.Namespace) -> DevContext:
-    """解析 dev 上下文：目标（``--distro`` > boot.toml default）+ 源仓工作树。
+    """解析 dev 上下文：目标（``--distro`` > 引导菜单首个可用项）+ 源仓工作树。
 
     复用 ``resolve_boot_target``：发行版解析、``current`` 校验、``distro.toml``
     读取都只有那一份实现。代价是 dev 需要发行版已安装并重指过 ``current``——
     与 ``install`` 的产物一致，不额外要求别的。
     """
-    target = resolve_boot_target(args.distro, None)
+    target = resolve_boot_target(_pick_distro(getattr(args, "distro", None)), None)
     repo_path = target.distro_toml.repo_path
     if not repo_path:
         hint = "（实例使用远程来源，dev 需要本地工作树）" if target.distro_toml.repo_url else ""
