@@ -97,7 +97,9 @@ ghrah build --repo /path/to/runtime --ref commit:COMMIT \
 
 ### 安装带运行描述的发布目录
 
-包含 `runtime-plan.json` 的新版发布目录可直接安装为具名代。对带 `uv.lock` 的发行版源码，构建会附带 `runtime-requirements.txt`。已有发布目录也可用 `--requirements` 指定外部锁定依赖清单。
+包含 `runtime-plan.json` 的新版发布目录可直接安装为具名代。发行版的 Python 组件和依赖锁导出都使用运行 `ghrah build` 的解释器。`system.python_version` 声明构建兼容范围，`system.python` 记录本次构建的完整版本。安装和更新用这个完整版本创建代内虚拟环境。如果 uv 找不到该版本，可先用 `uv python install` 安装对应补丁，或用目标解释器重新构建发行版。
+
+对带 `uv.lock` 的发行版源码，构建会附带 `runtime-requirements.txt`。已有发布目录也可用 `--requirements` 指定外部锁定依赖清单。
 
 ```sh
 ghrah distro install subject-project --release ./dist/subject-project

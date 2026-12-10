@@ -20,7 +20,7 @@ from ghrah_toolchain.manifest import ManifestError
 from ghrah_toolchain.native_artifact import host_target
 from ghrah_toolchain.runtime_ref import acquire_distro_lock
 
-_FINGERPRINT_VERSION = 1
+_FINGERPRINT_VERSION = 2
 
 
 def _digest(value: object) -> str:

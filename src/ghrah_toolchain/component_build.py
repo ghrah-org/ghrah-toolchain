@@ -167,7 +167,12 @@ def prepare_tasks(
 
 
 def _execute_isolated(
-    component: Component, outputs: Path, inputs: Path, prepared: tuple, environment: dict
+    component: Component,
+    outputs: Path,
+    inputs: Path,
+    prepared: tuple,
+    environment: dict,
+    python: str | None,
 ) -> dict:
     tasks = component.data.get("tasks", {})
     cwds, programs, records = prepared
@@ -178,15 +183,13 @@ def _execute_isolated(
             output.mkdir(parents=True)
             command = _task_command(task, output, programs[name])
             constraints = component.data.get("build", {}).get("uv_constraints")
-            if constraints and task["backend"] == "uv" and task["phase"] == "build":
-                command.extend(
-                    (
-                        "--build-constraints",
-                        str(component.root / constraints),
-                        "--python",
-                        sys.executable,
-                    )
-                )
+            if task["backend"] == "uv":
+                interpreter = python
+                if constraints and task["phase"] == "build":
+                    command.extend(("--build-constraints", str(component.root / constraints)))
+                    interpreter = python or sys.executable
+                if interpreter is not None:
+                    command.extend(("--python", interpreter))
             _run(
                 command,
                 cwd=cwd,
@@ -420,6 +423,7 @@ def build_component(
     out: Path,
     *,
     inputs: dict[str, Path] | None = None,
+    python: str | None = None,
 ) -> dict:
     """从固定 Git 提交构建一个组件，成功后原子发布目录。"""
     rel = relative_path(manifest_path, "组件清单")
@@ -448,6 +452,7 @@ def build_component(
             stage,
             inputs=inputs or {},
             environment=environment,
+            python=python,
         )
 
 
@@ -460,6 +465,7 @@ def build_snapshot(
     inputs: dict[str, Path],
     prepared: tuple | None = None,
     environment: dict | None = None,
+    python: str | None = None,
 ) -> dict:
     """构建调用者独占的源码快照，并验证完整交付目录。"""
     manifest_digest = _sha256_file(component.path)
@@ -478,6 +484,7 @@ def build_snapshot(
             index,
             prepared or prepare_tasks(component, environment=environment),
             dict(os.environ) if environment is None else environment,
+            python,
         )
     payload = stage / "output"
     payload.mkdir()

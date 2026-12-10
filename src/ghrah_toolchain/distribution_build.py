@@ -2,6 +2,7 @@
 """以固定的组件源码构建、校验和原子交付新版发行版。"""
 
 import json
+import sys
 import tarfile
 import tempfile
 from contextlib import ExitStack
@@ -70,6 +71,7 @@ def build_distribution(
     repo: Path, ref: str, manifest: str, out: Path, *, cache_dir: Path | None = None
 ) -> dict:
     """构建所有已选组件，校验交付记录后发布运行描述及其相对路径。"""
+    python = str(Path(sys.executable).resolve())
     relative = relative_path(manifest, "发行版清单")
     commit = normalize_commit(repo, ref)
     out = out.parent.resolve() / out.name
@@ -149,6 +151,7 @@ def build_distribution(
                         inputs=inputs,
                         prepared=prepared,
                         environment=environment,
+                        python=python,
                     )
                     if cache is not None and key is not None:
                         cache.publish(key, name, directory, record)
@@ -160,6 +163,7 @@ def build_distribution(
                     component.path.relative_to(component.root).as_posix(),
                     directory,
                     inputs=inputs,
+                    python=python,
                 )
             digests[name] = _sha256_file(directory / "manifest.json")
             receipts[name] = {
@@ -188,6 +192,8 @@ def build_distribution(
                     "uv",
                     "export",
                     "--locked",
+                    "--python",
+                    python,
                     "--no-dev",
                     "--no-emit-workspace",
                     "--no-hashes",

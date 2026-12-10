@@ -69,12 +69,10 @@ def _file(root: Path, value: str) -> Path:
 
 def _python_request(system: dict) -> str:
     built = system["python"]
-    if "python_version" not in system:
-        return built
-    requirement = SpecifierSet(system["python_version"])
+    requirement = SpecifierSet(system.get("python_version", ""))
     if Version(built) not in requirement:
         raise ValueError("运行描述的构建 Python 版本不满足 system.python_version")
-    return f"{requirement},>={built}"
+    return built
 
 
 def _plan(root: Path) -> dict:
