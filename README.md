@@ -41,10 +41,10 @@ ghrah distro install local --release /path/to/release
 
 ## 安装与开发
 
-开发默认使用 Python 3.15.3。先安装该解释器并让 uv 能找到它。
+开发默认使用 Python 3.15 系列。若 `uv python find 3.15` 找不到解释器，先执行 `uv python install 3.15`。
 
 ```sh
-uv python find 3.15.3
+uv python find 3.15
 uv sync --group dev
 uv run ghrah --version
 uv run python -m ghrah_toolchain --help
