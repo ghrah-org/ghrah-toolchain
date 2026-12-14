@@ -174,7 +174,7 @@ ghrah distro start local
 ghrah distro update local --release /path/to/candidate
 ```
 
-省略 `--release` 时，`update` 先解析候选提交（省略 `--ref` 时用 `HEAD`），按 `examples/ghrah/distribution.toml` 构建发行版交付目录（默认落在 `GHRAH_HOME/.cache/update-build-v1/<实例>/<提交前 7 位>`，`--out` 可覆盖），再走同一条安装流程切换。源码仓依次取 `--repo`、环境变量 `GHRAH_MONOREPO_ROOT`、实例 `distro.repo.path` 和当前目录；`--ref` 接受分支、标签、提交编号和 `HEAD`，`--fetch` 在构建前执行 `git fetch --all`，`--cache-dir`／`--no-cache` 控制组件缓存，`--distribution-manifest` 指定所选提交中相对仓根的清单。实例须先停止；未安装的实例名会直接报错。
+省略 `--release` 时，`update` 先解析候选提交（省略 `--ref` 时用 `HEAD`），按 `examples/ghrah/distribution.toml` 构建发行版交付目录（默认落在 `GHRAH_HOME/.cache/update-build-v1/<实例>/<提交前 7 位>`，`--out` 可覆盖），再走同一条安装流程切换。源码仓依次取 `--repo`、环境变量 `GHRAH_MONOREPO_ROOT`、实例 `distro.toml` 的 `distro.repo.path`／`distro.repo.url`；都没有时，当前目录是 Git 仓就用当前目录，否则在当前目录的一级子目录里找唯一含所选清单的 Git 仓（例如工作区根目录下的 `ghrah-monorepo/`），命中后把该路径写回实例的 `distro.repo.path`，之后在任意目录更新都不再需要参数。`--ref` 接受分支、标签、提交编号和 `HEAD`，`--fetch` 在构建前执行 `git fetch --all`，`--cache-dir`／`--no-cache` 控制组件缓存，`--distribution-manifest` 指定所选提交中相对仓根的清单。实例须先停止；未安装的实例名会直接报错。
 
 `--check` 仅比较安装代标识。实际更新在停机后校验候选代和实例策略，通过后保存快照并切换 `current`。候选未就绪时可回退到通过正式预检的 `last-good`。若候选已就绪，停机后可用先前固定的正式发布目录显式装回。正常换代共享实例数据根上的开机策略。
 

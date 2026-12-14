@@ -14,6 +14,7 @@ from formal_generation_fixture import write_plan
 from ghrah_toolchain import instance_update
 from ghrah_toolchain.cli import main
 from ghrah_toolchain.init_generation import PINS, PLAN
+from ghrah_toolchain.layout import DistroToml
 from ghrah_toolchain.materialize import FINGERPRINT_NAME, GENERATION_TOML, generation_fingerprint
 
 home = install_support.home
@@ -53,6 +54,15 @@ def _commit(root: Path, message: str) -> str:
         capture_output=True,
     )
     return _head(root)
+
+
+def _make_repo(path: Path) -> Path:
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=path, check=True, capture_output=True)
+    (path / MANIFEST).parent.mkdir(parents=True, exist_ok=True)
+    (path / MANIFEST).write_text("id = 'ghrah'\n")
+    _commit(path, "init")
+    return path
 
 
 def _install(home: Path, tmp_path: Path, commit: str, capsys=None) -> str:
@@ -198,3 +208,34 @@ def test_update_release_flag_still_installs_without_building(
     assert data["commit"] == "b" * 40 and data["generation"] != first
     assert main(["update", "demo", "--release", str(second), "--ref", "main"]) == 1
     assert "不能与" in "".join(capsys.readouterr())
+
+
+def test_update_discovers_repo_beside_workspace_root(home, tmp_path, prepared, monkeypatch, capsys):
+    """在工作区根目录执行时，自动使用一级子目录里的源码仓并记住它。"""
+    _install(home, tmp_path, "a" * 40, capsys)
+    workspace = tmp_path / "workspace"
+    monorepo = _make_repo(workspace / "ghrah-monorepo")
+    calls: list[tuple] = []
+    _fake_build(monkeypatch, calls)
+    monkeypatch.chdir(workspace)
+
+    head = _head(monorepo)
+    assert main(["update", "demo", "--json"]) == 0
+    assert _data(capsys)["commit"] == head
+    assert calls[0][0] == monorepo and calls[0][1] == head
+    assert DistroToml.load(home / "demo").repo_path == str(monorepo)
+
+
+def test_update_without_any_repo_reports_actionable_error(
+    home, tmp_path, prepared, monkeypatch, capsys
+):
+    """没有可用源码仓时给出可执行的提示，而不是静默失败。"""
+    _install(home, tmp_path, "a" * 40, capsys)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.chdir(empty)
+
+    assert main(["update", "demo", "--json"]) == 1
+    captured = capsys.readouterr()
+    assert "未指定源码仓" in captured.out + captured.err
+    assert "--repo" in captured.out + captured.err

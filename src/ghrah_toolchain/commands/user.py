@@ -28,7 +28,11 @@ def _update(parser):
     parser.add_argument("--release", help="已构建的发行版目录；省略时从源码构建后再安装")
     parser.add_argument("--requirements", help="发布代的锁定 Python 依赖清单")
     parser.add_argument(
-        "--repo", help="源码仓路径；省略时依次取 GHRAH_MONOREPO_ROOT、distro.repo.path 和当前目录"
+        "--repo",
+        help=(
+            "源码仓路径；省略时依次取 GHRAH_MONOREPO_ROOT、distro.repo.path/url、当前目录，"
+            "都没有时在当前目录的一级子目录里找含所选清单的 Git 仓并写回实例配置"
+        ),
     )
     parser.add_argument(
         "--ref",
