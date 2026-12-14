@@ -13,9 +13,11 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import time
 import tomllib
+from contextlib import suppress
 from pathlib import Path
 
 from ghrah_toolchain.errors import SnapshotError
@@ -31,6 +33,22 @@ _META_NAME = "META.toml"
 
 def _timestamp() -> str:
     return time.strftime("%Y%m%dT%H%M%S")
+
+
+def _with_long_prefix(absolute: str, *, nt: bool) -> str:
+    """按平台给绝对路径加 Windows 扩展长度前缀，绕开 260 字上限。"""
+    if not nt:
+        return absolute
+    if absolute.startswith("\\\\?\\"):
+        return absolute
+    if absolute.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + absolute[2:]
+    return "\\\\?\\" + absolute
+
+
+def _long_path(path: str | Path) -> str:
+    """把路径转成扩展长度形式；快照树内可能嵌套哈希目录，会超过 MAX_PATH。"""
+    return _with_long_prefix(os.path.abspath(path), nt=os.name == "nt")
 
 
 def _escape(value: str) -> str:
@@ -64,19 +82,25 @@ def take(
         suffix += 1
         snap_dir = base / f"{name}~{suffix}"
     snap_dir.mkdir(parents=True)
-    shutil.copytree(data_root, snap_dir / "data", symlinks=True)
-    meta = [
-        "# ghrah-toolchain 数据盘快照元数据",
-        f'old_version = "{_escape(old_ver)}"',
-        f'old_commit = "{_escape(old_commit)}"',
-        f'new_version = "{_escape(new_entry.version)}"',
-        f'new_commit = "{_escape(new_entry.commit or "")}"',
-        f'time = "{time.strftime("%Y-%m-%dT%H:%M:%S")}"',
-        f'source = "{_escape(source)}"',
-        f'gate_level = "{_escape(gate)}"',
-        'gate_result = "passed"',
-    ]
-    (snap_dir / _META_NAME).write_text("\n".join(meta) + "\n", encoding="utf-8")
+    try:
+        shutil.copytree(_long_path(data_root), _long_path(snap_dir / "data"), symlinks=True)
+        meta = [
+            "# ghrah-toolchain 数据盘快照元数据",
+            f'old_version = "{_escape(old_ver)}"',
+            f'old_commit = "{_escape(old_commit)}"',
+            f'new_version = "{_escape(new_entry.version)}"',
+            f'new_commit = "{_escape(new_entry.commit or "")}"',
+            f'time = "{time.strftime("%Y-%m-%dT%H:%M:%S")}"',
+            f'source = "{_escape(source)}"',
+            f'gate_level = "{_escape(gate)}"',
+            'gate_result = "passed"',
+        ]
+        (snap_dir / _META_NAME).write_text("\n".join(meta) + "\n", encoding="utf-8")
+    except BaseException:
+        # 半成品快照没有 META.toml，list_snapshots 不会认；清掉免得白占磁盘。
+        with suppress(FileNotFoundError):
+            shutil.rmtree(_long_path(snap_dir))
+        raise
     return snap_dir
 
 
@@ -93,7 +117,7 @@ def roll(layout: DistroLayout, distro_toml: DistroToml, keep: int) -> list[Path]
     snaps = list_snapshots(layout, distro_toml)
     doomed = snaps[: max(len(snaps) - keep, 0)] if keep >= 0 else snaps
     for snap in doomed:
-        shutil.rmtree(snap)
+        shutil.rmtree(_long_path(snap))
     return doomed
 
 
@@ -111,6 +135,6 @@ def restore(layout: DistroLayout, distro_toml: DistroToml, snapshot_dir: Path) -
     old_version = str(meta.get("old_version", ""))
     data_root = resolve_data_root(layout, distro_toml)
     if data_root.exists():
-        shutil.rmtree(data_root)
-    shutil.copytree(snapshot_dir / "data", data_root, symlinks=True)
+        shutil.rmtree(_long_path(data_root))
+    shutil.copytree(_long_path(snapshot_dir / "data"), _long_path(data_root), symlinks=True)
     return old_version

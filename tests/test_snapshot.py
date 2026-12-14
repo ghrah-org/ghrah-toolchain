@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import tomllib
 from pathlib import Path
 
@@ -14,7 +15,14 @@ import pytest
 from ghrah_toolchain.errors import SnapshotError
 from ghrah_toolchain.layout import DistroLayout, DistroToml, snapshots_dir
 from ghrah_toolchain.runtime_ref import BootEntry
-from ghrah_toolchain.snapshot import list_snapshots, restore, roll, take
+from ghrah_toolchain.snapshot import (
+    _long_path,
+    _with_long_prefix,
+    list_snapshots,
+    restore,
+    roll,
+    take,
+)
 
 
 @pytest.fixture
@@ -183,3 +191,55 @@ def test_snapshots_follow_external_data_root(home: Path, tmp_path: Path) -> None
     )
     assert snap is not None
     assert snap.parent == tmp_path / "ext" / "snapshots"
+
+
+def test_long_prefix_follows_platform_rules() -> None:
+    assert _with_long_prefix(r"C:\ghrah\data", nt=True) == "\\\\?\\C:\\ghrah\\data"
+    assert _with_long_prefix(r"\\server\share\a", nt=True) == "\\\\?\\UNC\\server\\share\\a"
+    assert _with_long_prefix("\\\\?\\C:\\x", nt=True) == "\\\\?\\C:\\x"
+    assert _with_long_prefix("/tmp/data", nt=False) == "/tmp/data"
+
+
+def test_take_cleans_partial_snapshot_when_copy_fails(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_data(home)
+    layout, toml = _layout(home), DistroToml()
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise OSError(3, "系统找不到指定的路径。")
+
+    monkeypatch.setattr("ghrah_toolchain.snapshot.shutil.copytree", boom)
+    with pytest.raises(OSError):
+        take(
+            layout,
+            toml,
+            old_entry=_entry("1"),
+            new_entry=_entry("2"),
+            source="latest",
+            gate="basic",
+        )
+    assert list(snapshots_dir(layout, toml).iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="MAX_PATH 限制只存在于 Windows")
+def test_take_and_restore_handle_paths_longer_than_max_path(home: Path) -> None:
+    data = _layout(home).data
+    nested = data / ("d" * 90) / ("e" * 90)
+    os.makedirs(_long_path(nested))
+    with open(os.path.join(_long_path(nested), "f" * 80 + ".txt"), "w", encoding="utf-8") as fh:
+        fh.write("deep")
+    layout, toml = _layout(home), DistroToml()
+    snap = take(
+        layout,
+        toml,
+        old_entry=_entry("2026.09"),
+        new_entry=_entry("2026.10"),
+        source="latest",
+        gate="basic",
+    )
+    assert snap is not None
+    copied = snap / "data" / ("d" * 90) / ("e" * 90) / ("f" * 80 + ".txt")
+    assert os.path.isfile(_long_path(copied))
+    assert restore(layout, toml, snap) == "2026.09"
+    assert os.path.isfile(_long_path(data / ("d" * 90) / ("e" * 90) / ("f" * 80 + ".txt")))
