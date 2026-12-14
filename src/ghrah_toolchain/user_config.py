@@ -123,9 +123,15 @@ def set_config(key: str, raw: str, *, name: str | None = None) -> dict:
 
             assert_instance_stopped(root)
             config = DistroToml.load(root)
+            from ghrah_toolchain.materialize import read_generation
             from ghrah_toolchain.runtime_ref import RuntimeRefManager
 
-            RuntimeRefManager()._guard_not_running(config)
+            generation = read_generation(root / "current")
+            if generation and generation.runtime_plan_sha256:
+                if key in {"runtime.subject_port", "runtime.webui_port"}:
+                    raise ToolchainError("新版发行版在运行描述中配置 Observer 端口")
+            else:
+                RuntimeRefManager()._guard_not_running(config)
             # 防止把已有数据静默切到空盘；数据迁移另设流程。
             if key == "data.root" and value != config.data_root:
                 from ghrah_toolchain.layout import DistroLayout, resolve_data_root

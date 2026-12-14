@@ -214,13 +214,13 @@ def test_unknown_provider_field_is_rejected(workspace: Path) -> None:
     [
         # 系统声明形状
         ('kernel = "kernel"', 'kernel = ""'),
-        ("principal = '[\"local\",\"ns\"]'", 'principal = "local|ns"'),
-        ("principal = '[\"local\",\"ns\"]'", 'principal = ""'),
+        ('principal = \'["local","ns"]\'', 'principal = "local|ns"'),
+        ('principal = \'["local","ns"]\'', 'principal = ""'),
         # 身份声明形状：字段名必须与 StaticIdentityConfig 的输入一致
         ('subject_id = "admin"', 'id = "admin"'),
         ('namespace_id = "main"', 'namespace = "main"'),
         ("[[distro.demo.identity.access]]", "[[distro.demo.identity.rules]]"),
-        ("grant_lifetime = { mode = \"instance\" }", "grant_lifetime = { ttl_seconds = 5 }"),
+        ('grant_lifetime = { mode = "instance" }', "grant_lifetime = { ttl_seconds = 5 }"),
     ],
 )
 def test_invalid_system_or_identity_declaration(workspace: Path, old: str, new: str) -> None:
@@ -253,7 +253,7 @@ def _replace_system(workspace: Path, block: str) -> None:
         # 未知字段
         _SYSTEM_BLOCK
         + '\n[[distro.demo.system.providers]]\nid = "kernel:namespace"\n'
-        + "principal = '[\"local\",\"ns\"]'\ndiagnostics = false\n",
+        + 'principal = \'["local","ns"]\'\ndiagnostics = false\n',
         # principal 必须是 Subject.ref 的紧凑 JSON 形状
         _SYSTEM_BLOCK
         + '\n[[distro.demo.system.providers]]\nid = "kernel:namespace"\n'
@@ -261,11 +261,11 @@ def _replace_system(workspace: Path, block: str) -> None:
         # id 必须是 <component>:<provider>
         _SYSTEM_BLOCK
         + '\n[[distro.demo.system.providers]]\nid = "kernel"\n'
-        + "principal = '[\"local\",\"ns\"]'\n",
+        + 'principal = \'["local","ns"]\'\n',
         # resolution_scope 不能是空串
         _SYSTEM_BLOCK
         + '\n[[distro.demo.system.providers]]\nid = "kernel:namespace"\n'
-        + "principal = '[\"local\",\"ns\"]'\nresolution_scope = \"\"\n",
+        + 'principal = \'["local","ns"]\'\nresolution_scope = ""\n',
     ],
 )
 def test_invalid_service_binding_declaration(workspace: Path, block: str) -> None:
@@ -276,7 +276,7 @@ def test_invalid_service_binding_declaration(workspace: Path, block: str) -> Non
 
 def test_access_rule_needs_exactly_one_principal(workspace: Path) -> None:
     body = workspace.read_text(encoding="utf-8")
-    target = "subject = '[\"local\",\"admin\"]'\n"
+    target = 'subject = \'["local","admin"]\'\n'
     assert target in body
     workspace.write_text(
         body.replace(target, target + 'group = "admins"\n'),

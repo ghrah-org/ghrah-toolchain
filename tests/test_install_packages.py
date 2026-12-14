@@ -399,10 +399,6 @@ def test_p8_enumeration_shows_generation_and_mode(
     out = capsys.readouterr().out
     assert "可运行的安装版本: 2026.09" in out
     assert head[:7] in out
-    assert main(["runtime", "status", "--distro", "generic"]) == 0
-    status_out = capsys.readouterr().out
-    assert "可运行的安装版本: " in status_out
-    assert "源码版本: 2026.09" in status_out
     assert main(["distro", "list"]) == 0
     list_out = capsys.readouterr().out
     assert "可运行的安装版本: 2026.09（源码版本: 2026.09；插件: 无）" in list_out

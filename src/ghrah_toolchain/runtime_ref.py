@@ -122,10 +122,14 @@ def _lock_is_stale(path: Path, stale_after: float) -> bool:
     return alive is False or (alive is None and age > stale_after)
 
 
-@contextlib.contextmanager
 def acquire_distro_lock(distro_root: Path, *, stale_after: float = _STALE_LOCK_SECONDS):
+    """锁定具名实例的安装、切换或启动。"""
+    return acquire_path_lock(distro_lock_path(distro_root), stale_after=stale_after)
+
+
+@contextlib.contextmanager
+def acquire_path_lock(path: Path, *, stale_after: float = _STALE_LOCK_SECONDS):
     """``O_CREAT|O_EXCL`` 锁 + 写 pid；陈旧（超时/死 pid）回收重试，否则报错。"""
-    path = distro_lock_path(distro_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     while True:
         try:

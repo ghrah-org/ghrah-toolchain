@@ -12,10 +12,37 @@
 from __future__ import annotations
 
 import socket
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 
 _DEFAULT_PORTS = (4112, 5173)
+
+
+@pytest.fixture
+def reap_supervisors(monkeypatch: pytest.MonkeyPatch):
+    """在以库方式启动实例的测试中保留后台进程句柄，停机后回收子进程。"""
+    from ghrah_toolchain import instances
+
+    children = []
+
+    def spawn(*args, **kwargs):
+        process = subprocess.Popen(*args, **kwargs)
+        children.append(process)
+        return process
+
+    process_api = SimpleNamespace(**vars(subprocess))
+    process_api.Popen = spawn
+    monkeypatch.setattr(instances, "subprocess", process_api)
+    yield
+    for child in children:
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait(timeout=10)
+            raise
 
 
 def _bind_free() -> tuple[socket.socket, int]:
@@ -69,7 +96,7 @@ def _no_default_port_collision(monkeypatch: pytest.MonkeyPatch) -> None:
     与 ``test_runtime_ref`` / ``test_install_packages`` 既有的 autouse 隔离同源，
     此处收敛为全局兜底，防未来新增用例再次踩坑。
     """
-    from ghrah_toolchain import adopt, boot, lifecycle, runtime_ref
+    from ghrah_toolchain import boot, lifecycle, runtime_ref
 
     real = lifecycle.port_in_use
 
@@ -79,6 +106,5 @@ def _no_default_port_collision(monkeypatch: pytest.MonkeyPatch) -> None:
         return real(host, port)
 
     # 各模块以 ``from ... import port_in_use`` 绑定，须逐个 patch 模块内绑定名。
-    monkeypatch.setattr(adopt, "port_in_use", probe)
     monkeypatch.setattr(boot, "port_in_use", probe)
     monkeypatch.setattr(runtime_ref, "port_in_use", probe)
