@@ -134,8 +134,43 @@ def _cmd_install(args: argparse.Namespace) -> int:
 
 
 def _cmd_runtime_update(args: argparse.Namespace) -> int:
-    """用已预检的正式发布目录更新停止的实例。"""
-    return _cmd_install_release(args, update=True)
+    """更新已停止实例：默认从源码构建正式发行版后安装，也可直接安装已构建发布目录。"""
+    name = _instance_name(args)
+    build_flags = (
+        args.repo,
+        args.ref,
+        args.distribution_manifest,
+        args.out,
+        args.fetch,
+        args.no_cache,
+        args.cache_dir,
+    )
+    if args.release:
+        if any(build_flags):
+            raise ToolchainError("--release 不能与 --repo/--ref/--out 等源码构建参数同时使用")
+        return _cmd_install_release(args, update=True)
+    from ghrah_toolchain.instance_update import update_from_source
+
+    result = update_from_source(
+        name,
+        repo=args.repo,
+        ref=args.ref,
+        distribution_manifest=args.distribution_manifest,
+        out=args.out,
+        requirements=args.requirements,
+        check=args.check,
+        fetch=args.fetch,
+        cache_dir=args.cache_dir,
+        no_cache=args.no_cache,
+    )
+    if args.json or args.check:
+        _print_result(result)
+    else:
+        print(
+            f"[{name}] 已使用 {_short(result['commit'])} 构建并选择安装代 "
+            f"{result['generation']}，使用 ghrah distro start 启动"
+        )
+    return 0
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
@@ -664,23 +699,23 @@ def _build_parser() -> argparse.ArgumentParser:
     dev = subparsers.add_parser("dev", help="构建本地代码并启动开发服务")
     dev_sub = dev.add_subparsers(dest="subcommand")
     dev_status = dev_sub.add_parser("status", help="查看本地代码有哪些改动，以及开发服务是否运行")
-    dev_status.add_argument("--distro", help="实例名（省略时使用 boot.toml 中的默认实例）")
+    dev_status.add_argument("--distro", help="实例名（省略时取 boot.toml 中第一个已安装的引导项）")
     dev_status.set_defaults(func=_cmd_dev)
     dev_run = dev_sub.add_parser(
         "run", aliases=["up"], help="构建后在当前终端启动服务（已运行则先停止，等端口释放后重启）"
     )
-    dev_run.add_argument("--distro", help="实例名（省略时使用 boot.toml 中的默认实例）")
+    dev_run.add_argument("--distro", help="实例名（省略时取 boot.toml 中第一个已安装的引导项）")
     dev_run.add_argument("--no-restart", action="store_true", help="只构建/升级，不启动服务")
     dev_run.add_argument("--full", action="store_true", help="重新构建全部内容，即使代码没有改动")
     dev_run.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     dev_run.set_defaults(func=_cmd_dev)
     dev_stop = dev_sub.add_parser("stop", aliases=["down"], help="停止开发服务及其相关进程")
-    dev_stop.add_argument("--distro", help="实例名（省略时使用 boot.toml 中的默认实例）")
+    dev_stop.add_argument("--distro", help="实例名（省略时取 boot.toml 中第一个已安装的引导项）")
     dev_stop.set_defaults(func=_cmd_dev)
     dev_reset = dev_sub.add_parser(
         "reset", help="删除 .dev 中的开发构建文件和运行环境，下次重新构建"
     )
-    dev_reset.add_argument("--distro", help="实例名（省略时使用 boot.toml 中的默认实例）")
+    dev_reset.add_argument("--distro", help="实例名（省略时取 boot.toml 中第一个已安装的引导项）")
     dev_reset.set_defaults(func=_cmd_dev)
 
     return parser

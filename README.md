@@ -119,6 +119,8 @@ ghrah distro update subject-project --release ./dist/subject-project-next
 ghrah distro start subject-project
 ```
 
+省略 `--release` 时，`update` 会从源码构建发行版后再切换，见 [更新已安装实例](#更新已安装实例)。
+
 正式发行版由 `ghrah start <实例名>` 或 `ghrah distro start <实例名>` 启动。工具链从安装代的运行描述校验并启动正式服务管理器。旧原型发行版可从正式源码重新构建，再用新实例名安装。
 
 ```sh
@@ -164,11 +166,15 @@ ghrah ability uninstall acme.reporting --all --yes
 ## 更新已安装实例
 
 ```sh
-ghrah distro update local --release /path/to/candidate --check
+ghrah distro update local --check                      # 只比较当前安装代与候选提交
 ghrah distro stop local
-ghrah distro update local --release /path/to/candidate
+ghrah distro update local                              # 默认用源码仓 HEAD 构建并切换
 ghrah distro start local
+# 也可直接安装已构建的发布目录：
+ghrah distro update local --release /path/to/candidate
 ```
+
+省略 `--release` 时，`update` 先解析候选提交（省略 `--ref` 时用 `HEAD`），按 `examples/ghrah/distribution.toml` 构建发行版交付目录（默认落在 `GHRAH_HOME/.cache/update-build-v1/<实例>/<提交前 7 位>`，`--out` 可覆盖），再走同一条安装流程切换。源码仓依次取 `--repo`、环境变量 `GHRAH_MONOREPO_ROOT`、实例 `distro.toml` 的 `distro.repo.path`／`distro.repo.url`；都没有时，当前目录是 Git 仓就用当前目录，否则在当前目录的一级子目录里找唯一含所选清单的 Git 仓（例如工作区根目录下的 `ghrah-monorepo/`），命中后把该路径写回实例的 `distro.repo.path`，之后在任意目录更新都不再需要参数。`--ref` 接受分支、标签、提交编号和 `HEAD`，`--fetch` 在构建前执行 `git fetch --all`，`--cache-dir`／`--no-cache` 控制组件缓存，`--distribution-manifest` 指定所选提交中相对仓根的清单。实例须先停止；未安装的实例名会直接报错。
 
 `--check` 仅比较安装代标识。实际更新在停机后校验候选代和实例策略，通过后保存快照并切换 `current`。候选未就绪时可回退到通过正式预检的 `last-good`。若候选已就绪，停机后可用先前固定的正式发布目录显式装回。正常换代共享实例数据根上的开机策略。
 
@@ -218,6 +224,8 @@ CLI 首轮支持 `self.output = text/json`（支持 JSON 的命令默认输出�
 dev 从**工作树**（含未提交改动）增量构建并本地起服，用于改完代码立刻看到效果。它只读写 `<安装域>/<实例>/.dev/`，不重指 `current`，也不改变 `install`／`runtime`／`start` 的既有行为。
 
 前置：该实例已安装并重指过 `current`（`install`／`create` 的产物），且 `distro.toml` 的 `[distro.repo].path` 指向有效的源码仓工作树。远程 `url` 来源的实例没有本地工作树，dev 无法使用；请改用本地路径安装，或另建一个以本地检出为来源的实例。
+
+省略 `--distro` 时，dev 按 `boot.toml` 的 `default` → `last_good` → `fallback` 依次取第一个**确实已安装**的实例：悬空条目（指向已删除的发行版）跳过并告警，全部不可用才报错并列出可选项。dev 只借实例的配置（端口／数据盘／能力根）与 `.dev/` 命名空间，所以不该被一份过期的引导菜单卡住；要固定用某个实例就显式给 `--distro <实例名>`。`start`／`stop` 等引导命令仍以 `boot.toml` 为准，不做这种回退。
 
 ```sh
 ghrah dev status            # 对比工作树与上次 dev 构建，报「全量 / 增量（哪些包）」+ 会话状态

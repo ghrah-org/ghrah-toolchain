@@ -23,8 +23,37 @@ def _install(parser):
 
 
 def _update(parser):
-    _install(parser)
-    parser.add_argument("--check", action="store_true", help="只比较候选与当前安装代的标识")
+    _target(parser)
+    _json(parser)
+    parser.add_argument("--release", help="已构建的发行版目录；省略时从源码构建后再安装")
+    parser.add_argument("--requirements", help="发布代的锁定 Python 依赖清单")
+    parser.add_argument(
+        "--repo",
+        help=(
+            "源码仓路径；省略时依次取 GHRAH_MONOREPO_ROOT、distro.repo.path/url、当前目录，"
+            "都没有时在当前目录的一级子目录里找含所选清单的 Git 仓并写回实例配置"
+        ),
+    )
+    parser.add_argument(
+        "--ref",
+        "--source",
+        dest="ref",
+        help="要构建的源码版本：分支、标签、提交编号或 HEAD（默认 HEAD）",
+    )
+    parser.add_argument(
+        "--distribution-manifest",
+        help="所选提交中相对仓根的发行版 TOML（默认 examples/ghrah/distribution.toml）",
+    )
+    parser.add_argument(
+        "--out", help="构建交付目录（默认 <GHRAH_HOME>/.cache/update-build-v1/<实例>/<提交前7位>）"
+    )
+    build_cache = parser.add_mutually_exclusive_group()
+    build_cache.add_argument("--cache-dir", help="新版发行版的本地组件制品缓存")
+    build_cache.add_argument("--no-cache", action="store_true", help="强制全量构建")
+    parser.add_argument("--fetch", action="store_true", help="构建前执行 git fetch --all")
+    parser.add_argument(
+        "--check", action="store_true", help="只比较候选源码提交与当前安装代，不构建、不切换"
+    )
 
 
 def _start(parser):
