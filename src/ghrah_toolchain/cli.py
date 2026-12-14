@@ -134,8 +134,43 @@ def _cmd_install(args: argparse.Namespace) -> int:
 
 
 def _cmd_runtime_update(args: argparse.Namespace) -> int:
-    """用已预检的正式发布目录更新停止的实例。"""
-    return _cmd_install_release(args, update=True)
+    """更新已停止实例：默认从源码构建正式发行版后安装，也可直接安装已构建发布目录。"""
+    name = _instance_name(args)
+    build_flags = (
+        args.repo,
+        args.ref,
+        args.distribution_manifest,
+        args.out,
+        args.fetch,
+        args.no_cache,
+        args.cache_dir,
+    )
+    if args.release:
+        if any(build_flags):
+            raise ToolchainError("--release 不能与 --repo/--ref/--out 等源码构建参数同时使用")
+        return _cmd_install_release(args, update=True)
+    from ghrah_toolchain.instance_update import update_from_source
+
+    result = update_from_source(
+        name,
+        repo=args.repo,
+        ref=args.ref,
+        distribution_manifest=args.distribution_manifest,
+        out=args.out,
+        requirements=args.requirements,
+        check=args.check,
+        fetch=args.fetch,
+        cache_dir=args.cache_dir,
+        no_cache=args.no_cache,
+    )
+    if args.json or args.check:
+        _print_result(result)
+    else:
+        print(
+            f"[{name}] 已使用 {_short(result['commit'])} 构建并选择安装代 "
+            f"{result['generation']}，使用 ghrah distro start 启动"
+        )
+    return 0
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
