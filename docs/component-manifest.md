@@ -35,6 +35,94 @@ path = "*.whl"
 
 声明 `build.depends_on` 的组件通过发行版构建取得依赖制品。工具链先校验直接依赖的交付目录，并通过 `GHRAH_BUILD_INPUTS` 提供只读 JSON 索引。索引按组件 ID 和制品 ID 返回本次构建的文件或目录路径。依赖交付记录的 SHA-256 写入 `dependency_manifests`，可随发布目录一起复核。
 
+## 按动作生成协议说明
+
+`ghrah component protocol` 读取一个 Scheme 的处理器注册表，结合服务定义中的 Observer 路由和可选的人工说明，每个动作生成一份独立的 UTF-8 YAML。可先查询一个动作，再将同组动作写入目录。
+
+```sh
+ghrah component protocol --service-manifest services/demo.toml --scheme item \
+  --python handlers.py --supplement notes.yaml --action get
+ghrah component protocol --service-manifest services/demo.toml --scheme item \
+  --python handlers.py --supplement notes.yaml --out dist/protocol
+```
+
+第一条命令将 YAML 写入标准输出。第二条写出 `dist/protocol/demo/item/get.yaml` 等文件。加上 `--check` 可以只读比对，批量检查还会报告同一目录多出的 YAML。生成时覆盖同名文件，保留其他文件，建议每个目录由一个注册表维护。默认允许只导出 Scheme 的部分动作，`--complete` 要求注册表包含全部声明的动作。
+
+### 选择服务与路由
+
+服务名、Scheme 和动作名共同定位一个动作。命令校验动作名是否在服务的 Scheme 中声明。三种入口任选一种。
+
+- `--service-manifest services/demo.toml` 读取服务定义。也可用 `--component-manifest component.toml --service demo` 选择组件声明的静态服务制品。对于由构建任务生成的服务定义，直接传构建后的服务文件。
+- 上述两种入口默认保留该 Scheme 下所有 Observer 配置，可用 `--feature web` 过滤。
+- `--distribution-manifest distribution.toml --service demo` 使用发行版选定的配置和挂载位置。没有发布到 Observer 的动作保留 `http: []`。分段上传的动作还标明 `step`。
+
+### 从代码读取注册表
+
+默认读取名为 `handlers` 的导出符号，可用 `--symbol` 改名。Python 和 JavaScript 在子进程中加载模块、调用无参注册表工厂，仅限受信代码。工具不会调用业务处理器。Python 可通过 `--python-bin` 指定装有 Pydantic 2 和业务依赖的组件解释器。
+
+```python
+from typing import Annotated, TypedDict
+from pydantic import Field
+
+class Result(TypedDict):
+    name: str
+
+def get(principal: str, /, *, index: Annotated[int, Field(ge=0)]) -> Result:
+    """读取指定条目。"""
+    return {"name": str(index)}
+
+handlers = {"get": {"handler": get, "context": ["principal"]}}
+```
+
+普通函数可直接放入 `{"get": get}`。上例把运行时注入的 `principal` 单独标为上下文，只有 `index` 来自请求正文。生成器按函数签名、默认值和类型标注提取入参，按返回类型提取结果。若返回内部写入回执，应在注册项中用 `"output": Result` 指定调用方看到的公开类型。`input` 和 `output` 均可直接提供 JSON Schema。
+
+Node 使用 `--node handlers.ts` 或 `--node handlers.mjs`。以下两种声明分别演示编译期类型和运行时元数据。
+
+```ts
+/** 读取指定条目。 */
+async function get(body: {index: number}): Promise<{name: string}> {
+  return {name: String(body.index)};
+}
+export const handlers = {get};
+```
+
+`.ts` 和 `.mts` 使用组件安装的 TypeScript 编译器静态读取函数表和 JSDoc。首版处理零参数或单对象参数、标量、字面量、可选属性、数组、普通对象、联合和 Promise。使用严格类型检查和 NodeNext 模块解析。重载、递归、索引签名、类或自定义编译配置可使用显式 Schema。TypeScript 的 `number` 只表示数值，整数和范围需要额外声明。
+
+```js
+export const handlers = {
+  get: {
+    handler: ({index}) => ({name: String(index)}),
+    description: "读取指定条目。",
+    input: {type: "object", properties: {index: {type: "integer", minimum: 0}},
+            required: ["index"], additionalProperties: false},
+    output: {type: "object", properties: {name: {type: "string"}}, required: ["name"]}
+  }
+};
+```
+
+JavaScript 可导出对象或 Map。也可以将 `input` 和 `output` 设为实现 `toJSONSchema({target, io})` 的对象。动态函数需要提供类型数据，单个通用分派器需要先列出动作映射。其他语言可用 `--registry handlers.json` 提交同形的 JSON 对象，去掉函数字段，工具只读取数据。
+
+### 人工补充业务信息
+
+`notes.yaml` 仅维护无法直接提取的内容。以下例子适用于上面的 Python 函数。
+
+```yaml
+actions:
+  get:
+    kind: query
+    semantics: 编号从零开始。
+    preconditions: [已登录]
+    input_constraints:
+      index: {maximum: 99}
+    example: {index: 3}
+    errors: {NOT_FOUND: 条目不存在。}
+    idempotency: 只读。
+    retry: 可重复查询。
+    constraints: [仅查询当前用户的条目。]
+```
+
+文档格式为 `ghrah-action/v1`。`description`、`input`、`output` 缺失时须补齐，已提取的值不能用不同内容覆盖。两个 Schema 分别按 JSON Schema Draft 2020-12 校验，各自保留本地引用。手写的 `input_constraints` 只能补到已有参数上。`example` 是输入正文，会按标准关键字校验。UTF-8 字节数、保留整数字面量等业务规则需要由实现额外验证。补充文件使用字符串键，不支持重复键和 YAML 别名。将可能被 YAML 识别为日期、布尔值或数字的文本加引号。
+
 ## 增量构建输入
 
 用 `build.source_inputs` 登记源码输入。路径和匹配式相对源码仓根，目录包含其全部交付给任务的文件。构建时以该选区搭建临时源码快照，组件清单自动纳入选区。提交间的复用依据快照内容、工具、环境、交付目标和上游制品内容。

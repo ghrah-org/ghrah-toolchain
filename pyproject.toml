@@ -17,6 +17,8 @@ dependencies = [
     "jsonschema>=4.26",
     "packaging>=26.3",
     "psutil>=7.2",
+    "pydantic>=2.12,<3",
+    "pyyaml>=6.0.3,<7",
     "referencing>=0.36",
     "tomlkit>=0.15",
 ]
@@ -28,7 +30,7 @@ ghrah = "ghrah_toolchain.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-ghrah_toolchain = ["schemas/*.json"]
+ghrah_toolchain = ["schemas/*.json", "protocol/*.mjs"]
 
 [dependency-groups]
 dev = [
