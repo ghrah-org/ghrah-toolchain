@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ghrah-toolchain"
-version = "0.2.0"
+version = "0.3.0a0"
 description = "ghrah 开发、分发、配置与实例管理工具链"
 readme = "README.md"
 requires-python = "==3.15.*"
