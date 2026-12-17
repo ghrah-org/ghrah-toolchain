@@ -642,7 +642,10 @@ def _build_parser() -> argparse.ArgumentParser:
         manifest.add_argument("--json", action="store_true")
         manifest.set_defaults(func=_cmd_manifest)
 
+    from ghrah_toolchain.commands.component import register_component_commands
     from ghrah_toolchain.commands.user import register_user_commands
+
+    register_component_commands(subparsers)
 
     register_user_commands(
         subparsers,
