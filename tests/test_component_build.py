@@ -664,7 +664,7 @@ path = "payload"
         (Path(env["GHRAH_BUILD_OUTPUT"]) / "payload").write_text("ok", encoding="utf-8")
 
     monkeypatch.setattr(component_build.shutil, "which", windows_which)
-    monkeypatch.setattr(component_build, "_run", run_resolved)
+    monkeypatch.setattr(component_build, "run_command", run_resolved)
     out = tmp_path / "out"
     record = build_component(repo, commit, "component.toml", out)
     assert (out / record["artifacts"]["asset"]["path"]).read_text(encoding="utf-8") == "ok"

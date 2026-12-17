@@ -36,28 +36,21 @@ from ghrah_toolchain.instances import (
 from ghrah_toolchain.runtime_ref import repoint_current
 
 
-def _port() -> int:
-    import socket
-
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 @pytest.fixture
 def installed(tmp_path: Path, monkeypatch, reap_supervisors) -> Path:
     monkeypatch.setenv("GHRAH_HOME", str(tmp_path))
     root = tmp_path / "demo"
     target = root / "generations" / "v1"
     generation(target)
-    (root / "distro.toml").write_text(
-        f"[runtime]\nsubject_port = {_port()}\nwebui_port = {_port()}\n", encoding="utf-8"
-    )
     repoint_current(root, "v1")
     if sys.platform != "win32":
         interpreter(
             target,
-            "import os, time\n"
+            "import os, signal, time\n"
+            "def stop(*_):\n"
+            """    print('{"event":"stopped","kernel_exit_code":0,"service_count":0}')\n"""
+            "    raise SystemExit(0)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
             "from pathlib import Path\n"
             "Path('init.pid').write_text(str(os.getpid()))\n"
             "time.sleep(30)\n",

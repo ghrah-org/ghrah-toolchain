@@ -36,13 +36,13 @@ from ghrah_toolchain.layout import (
     render_distro_toml,
     resolve_data_root,
 )
+from ghrah_toolchain.locks import acquire_distro_lock
 from ghrah_toolchain.materialize import (
     FINGERPRINT_NAME,
     GENERATION_TOML,
     GenerationInfo,
     GenerationSpec,
     _install_python_env,
-    _uv_env,
     _venv_python,
     generation_fingerprint,
     read_generation,
@@ -50,7 +50,6 @@ from ghrah_toolchain.materialize import (
 from ghrah_toolchain.release_output import PINS, PLAN, lock_release
 from ghrah_toolchain.runtime_ref import (
     BootEntry,
-    acquire_distro_lock,
     repoint_current,
 )
 
@@ -147,7 +146,7 @@ def _data_root(layout: DistroLayout, config: DistroToml) -> Path:
     data = data.resolve()
     protected = (
         layout.generations,
-        layout.versions,
+        layout.root / "versions",
         layout.root / "logs",
         data.parent / "snapshots",
     )
@@ -200,7 +199,7 @@ def verify_generation_plan(root: Path, info: GenerationInfo) -> None:
 def require_formal_generation(root: Path) -> GenerationInfo:
     """拒绝原型安装代，并在启动者修改实例记录前校验正式制品。"""
     info = read_generation(root)
-    if info is None or not info.runtime_plan_sha256:
+    if info is None:
         raise ToolchainError("安装代缺少正式运行描述，请重新构建发行版并用新实例名安装")
     verify_generation_plan(root, info)
     _init_module(_plan(root))
@@ -211,16 +210,7 @@ def _configure(layout: DistroLayout) -> None:
     if layout.distro_toml.exists():
         return
     layout.distro_toml.write_text(
-        render_distro_toml(
-            name=layout.root.name,
-            repo_path="",
-            source="latest",
-            gate="basic",
-            subject_port=4112,
-            webui_port=5173,
-            data_root="",
-            snapshot_keep=3,
-        ),
+        render_distro_toml(layout.root.name),
         encoding="utf-8",
     )
 
@@ -275,15 +265,14 @@ def _prepare(
         plan = _plan(stage)
         module = _init_module(plan)
         wheels = _wheels(stage, plan)
+        env = dict(os.environ)
+        env.setdefault("UV_CACHE_DIR", str(layout.root / "cache" / "uv"))
         _install_python_env(
-            layout.root,
-            stage,
             stage / "env" / ".venv",
             python=_python_request(plan["system"]),
-            inputs=(wheels, stage / PINS),
-            environment=dict(os.environ)
-            if os.environ.get("UV_CACHE_DIR")
-            else _uv_env(layout.root),
+            wheels=wheels,
+            pins=stage / PINS,
+            environment=env,
         )
         _preflight(stage, layout, config, module)
         (stage / GENERATION_TOML).write_text(spec.canonical_content(), encoding="utf-8")
@@ -354,8 +343,6 @@ def install_release(
             target.name,
             target,
             spec.base_commit,
-            kind="generation",
-            base_version=spec.base_version,
         )
         if old and old.path != target:
             saved = snapshot.take(
@@ -380,7 +367,6 @@ def install_release(
 
 
 def _rollback_unready(target: BootTarget) -> None:
-    from ghrah_toolchain.boot import _within_managed_segment
     from ghrah_toolchain.instances import _locked
 
     layout = target.layout
@@ -390,10 +376,10 @@ def _rollback_unready(target: BootTarget) -> None:
         if not layout.last_good.exists():
             return
         previous = layout.last_good.resolve()
-        if previous == target.tree or not _within_managed_segment(layout, previous):
+        if previous == target.tree or not layout.contains_generation(previous):
             return
         info = read_generation(previous)
-        if info is None or not info.runtime_plan_sha256:
+        if info is None:
             return
         try:
             verify_generation_plan(previous, info)

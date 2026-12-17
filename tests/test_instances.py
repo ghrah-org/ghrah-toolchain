@@ -71,7 +71,7 @@ print(json.dumps({{"event": "stopped", "kernel_exit_code": 0, "service_count": 0
 """,
     )
     (root / "current").symlink_to(target)
-    (root / "distro.toml").write_text(f"[runtime]\nsubject_port = {port}\n")
+
     yield root
     stop_instance("demo", timeout=10)
 
@@ -177,6 +177,8 @@ def test_failed_start_has_state_and_log(installed: Path) -> None:
     _until(lambda: instance_status("demo")["state"] == "failed")
     assert "env/.venv/bin/python" in read_logs("demo")
     assert state["pid"] > 0
+    assert stop_instance("demo") == 0
+    assert instance_status("demo")["state"] == "failed"
 
 
 def test_supervisor_hangup_closes_subject(installed: Path) -> None:
@@ -199,6 +201,7 @@ def test_simultaneous_start_has_one_supervisor(installed: Path) -> None:
 def test_reused_pid_is_not_signalled(installed: Path) -> None:
     record = {
         "schema": 1,
+        "backend": "init",
         "token": "a" * 32,
         "pid": os.getpid(),
         "created": psutil.Process().create_time() - 1,
@@ -226,17 +229,19 @@ def test_clock_shift_does_not_break_supervisor_identity(installed: Path) -> None
 
 def test_stop_refuses_silent_success_when_port_still_busy(installed: Path) -> None:
     """记录里的监督者不可核对但端口仍在监听：不得报告已停止。"""
-    from ghrah_toolchain.layout import DistroToml
-
-    port = DistroToml.load(installed).subject_port
+    port = _port()
     listener = socket.socket()
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", port))
     listener.listen(1)
     record = {
         "schema": 1,
+        "backend": "init",
         "token": "b" * 32,
         "pid": 999_999_999,
+        "init": {
+            "services": {"observer": {"details": {"observer_url": f"http://127.0.0.1:{port}"}}}
+        },
         "created": 1.0,
         "generation": "v1",
         "state": "running",
@@ -253,6 +258,7 @@ def test_stop_refuses_silent_success_when_port_still_busy(installed: Path) -> No
 def test_log_token_cannot_escape(installed: Path) -> None:
     record = {
         "schema": 1,
+        "backend": "init",
         "token": "../../other",
         "pid": os.getpid(),
         "created": psutil.Process().create_time(),

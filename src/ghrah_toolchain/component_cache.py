@@ -16,9 +16,9 @@ from ghrah_toolchain.build import _sha256_file
 from ghrah_toolchain.component import Component, load_component, relative_path
 from ghrah_toolchain.component_build import SOURCE_EPOCH, verify_component_artifacts
 from ghrah_toolchain.errors import BuildError, RuntimeRefError
+from ghrah_toolchain.locks import acquire_distro_lock
 from ghrah_toolchain.manifest import ManifestError
 from ghrah_toolchain.native_artifact import host_target
-from ghrah_toolchain.runtime_ref import acquire_distro_lock
 
 _FINGERPRINT_VERSION = 2
 

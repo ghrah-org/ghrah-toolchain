@@ -1,13 +1,13 @@
 # ghrah-toolchain
 
-**已知的限制：**
-- `stop` 目前无法检查 Agent 是否仍在工作，可能在 Agent 循环中造成中断。
-- 面向开发者的 `dev` 已可用，`create` 等其余分发命令仍在实现中。
-- `ability` 子命令已提供 `build`；安装、查看、校验、刷新与卸载需要目标运行时的 `ghrah-core` 提供统一入口，未提供时显式失败。
+工具链提供 `ghrah` 命令，用于校验组件、服务和发行版清单，构建发布目录，以及管理具名实例。一次安装得到一个独立的版本目录，称为安装代。每个实例的 `current` 指向当前选用的安装代。
 
-九夏／ghrah 的独立工具链 CLI：提供安装与配置、源码组合的离线校验、构建，以及实例的后台启停与日志查询。
+`main` 面向 ghrah v0.3。维护 v0.2 的工作区、`dev`、`ability` 和旧版容器部署请使用 `maint/v0.2`。两条线的命令同名，并行使用时请分别安装工具，使用独立的 `GHRAH_HOME`。旧实例请用原工具链停机，新版请用新实例名安装。
 
-CLI入口为`ghrah`
+**运行边界**
+
+- Supervisor 仍负责后台会话。安装代内的 Init 负责启动系统并报告就绪和停机结果。
+- 单个服务可以在系统运行时控制。更换整个安装代仍需先停止实例，停机前请先确认 Agent 已经完成工作。
 
 工具链需要 Python **3.15.x**，推荐使用 uv 进行开发与构建；前端构建还需要 pnpm 和 Node ≥26。工具链自身的 Python 版本与被部署发行版的 Python 环境分别管理。
 
@@ -28,50 +28,15 @@ uv sync
 uv run ghrah --help
 ```
 
-需要写 `~/.ghrah` 的命令（`install`／`start`／`dev`）请用装好的 `ghrah`，而不要用 `uv run ghrah`：
+在仓库外使用命令时，可以执行 `uv tool install --editable .` 安装开发版本。以下示例在 Linux 的独立安装域中运行，后续命令沿用同一个环境变量。
 
 ```sh
-uv tool install --editable .   # 入口 ~/.local/bin/ghrah，工具 venv 在安装域外
-ghrah --version
+export GHRAH_HOME="$HOME/.ghrah-v03"
 ```
 
-`uv run ghrah` 使用项目内 `.venv` 的解释器；在受限环境（沙箱、受控终端等）下它只能写工作区，写 `~/.ghrah` 会报 `Permission denied`——`dev` 起服失败时会直接给出这条提示。
+## 检查清单和构建发行版
 
-当前 ghrah 运行时组件只支持从 monorepo 源码安装。构建上游主发行版 `ghrah` 时，工具链从指定 Git 提交构建所选组件，再将本地生成的发布目录安装为具名实例。下例的 `local` 是本地实例名。
-
-```sh
-ghrah distro install local --release /path/to/release
-```
-
-## 安装与开发
-
-开发默认使用 Python 3.15 系列。若 `uv python find 3.15` 找不到解释器，先执行 `uv python install 3.15`。
-
-```sh
-uv python find 3.15
-uv sync --group dev
-uv run ghrah --version
-uv run python -m ghrah_toolchain --help
-```
-distribution 为 `ghrah-toolchain`，Python import 为 `ghrah_toolchain`，正式 CLI 为 `ghrah`。
-
-需要写 `~/.ghrah` 的命令（`dev`／`install`／`start`）请使用隔离环境中装好的 `ghrah`；`uv run ghrah` 的写入限制见上文开发安装说明。
-
-## 检查源码组合
-
-在包含 ghrah.toml 的工作区运行：
-
-```sh
-ghrah check
-ghrah metadata --json
-ghrah check --manifest-path /path/to/ghrah-monorepo/ghrah.toml --json
-```
-
-解析器支持 TOML 1.1，向上发现工作区，校验字段、组件原生身份、受控路径、构建依赖、入口、实例、接口导入导出与局部命名空间引用。schema 资源随 wheel 分发，校验不访问远程 schema，也不执行组件代码。
-
-旧工作区清单的组件来源支持本地 path。整版构建继续使用 `ghrah build --distro <id>`，包括原有工作区清单和发布目录。
-
-新版清单可通过文件类型显式校验。以下三个参数与 `--manifest-path` 互斥，也可用于 `ghrah metadata`。
+`ghrah check` 与 `ghrah metadata` 都需要显式选择一份清单。校验所需的 Schema 随 wheel 分发。以下示例中的相对路径从运行时源码仓计算。
 
 ```sh
 ghrah check --component-manifest ./component.toml
@@ -90,9 +55,9 @@ ghrah build --repo . --ref commit:HEAD --component-manifest component.toml --out
 新版发行版生成 `runtime-plan.json` 和它引用的组件交付目录。构建按跨组件依赖排序，任务从 `GHRAH_BUILD_INPUTS` 指定的索引读取已核验的依赖制品。启用新版运行描述的 Init 可以用 `--runtime-plan` 启动交付目录。安装代和具名实例管理继续沿用现有入口。
 
 ```sh
-ghrah build --repo /path/to/runtime --ref commit:COMMIT \
-  --distribution-manifest examples/subject-project-v2/distribution.toml \
-  --out /path/to/output/subject-project
+ghrah build --repo . --ref commit:HEAD \
+  --distribution-manifest examples/ghrah/distribution.toml \
+  --out ./dist/ghrah
 ```
 
 已登记源码输入的组件可跨提交复用。默认缓存位于 `GHRAH_HOME/.cache/component-build-v1`，用 `--cache-dir` 可指定其他目录。用 `--no-cache` 重新执行所有组件构建，适合与增量产物对照。每次发布都生成 `build-receipt.json`，包含逐组件的构建或复用判据、实际制品来源和本次选择的上游摘要。
@@ -110,73 +75,40 @@ ghrah build --repo /path/to/runtime --ref commit:COMMIT \
 重复安装同一运行描述和依赖清单时复用当前安装代。重新构建后，两者有变化时可在实例停止后安装到原实例名，由工具链预检、保留数据并切换到新代。
 
 ```sh
-ghrah distro install subject-project --release ./dist/subject-project
-ghrah distro start subject-project
-ghrah distro status subject-project --json
-ghrah distro stop subject-project
-ghrah distro update subject-project --release ./dist/subject-project-next --check
-ghrah distro update subject-project --release ./dist/subject-project-next
-ghrah distro start subject-project
-```
-
-省略 `--release` 时，`update` 会从源码构建发行版后再切换，见 [更新已安装实例](#更新已安装实例)。
-
-正式发行版由 `ghrah start <实例名>` 或 `ghrah distro start <实例名>` 启动。工具链从安装代的运行描述校验并启动正式服务管理器。旧原型发行版可从正式源码重新构建，再用新实例名安装。
-
-```sh
-ghrah distro local service status --json
-ghrah distro local service stop room-composer
-ghrah distro local service disable room-composer
+ghrah distro install local --release ./dist/ghrah
+ghrah distro start local
+ghrah distro status local --json
 ghrah distro logs local --tail 100
-ghrah distro stop local
+ghrah distro local service status --json
 ```
 
-`start/stop` 改变当次运行，`enable/disable` 持久化下次开机的选择。安装代可独立部署，预检读取实例数据根上的 SQLite 策略，校验发行版的有效开机图，再切换 `current`。空数据根可直接首装。
+后台启动先返回会话记录。等实例进入 `running` 后，可在状态中查看 Observer 地址，用服务状态命令列出服务标识。
 
-## 管理 Ability 包
-
-`ghrah ability` 是**目标发行版** `ghrah-core` 的工具入口：工具链只负责参数、解释器与存储根解析、退出码和 JSON 透传；包的生成、安装、校验等领域实现全部在目标运行时里，工具链不复制任何包逻辑。
-
-**安装位置跟随发行版**：`<安装域>/<发行版>/ability/<namespace>/<name>/<version>/`（POSIX 上即 `~/.ghrah/<发行版>/ability/...`）。同一发行版内的所有项目共享这份存储；**不同发行版之间不共享**，需要时各装一次。原先的用户级 `~/.ghrah/ability/` 方案已作废：新命令不读取、不迁移该目录，只在检测到时提示"未使用"；`~/.ghrah` 顶层的 `ability` 也因此保留，不能再用作发行版名。
-
-该安装根由工具链负责闭环：首装即创建 `<发行版>/ability`，启动/重启时把 `GHRAH_SUBJECT_ABILITY_INSTALL_ROOT` 指向它。**装完只需重启实例**，不必手工配置环境变量；只有要多发行版共享一份存储根时，才在 `[runtime.env]` 里覆盖该项。
-
-```sh
-# 作者侧：生成索引并校验（不落安装，使用作者环境）
-ghrah ability build ./my-ability --check
-
-# 安装到默认发行版；或指定发行版与解释器
-ghrah ability install ./my-ability
-ghrah ability install ./my-ability --distro lab --python ~/.ghrah/lab/current/env/.venv/bin/python
-
-# 查看与校验
-ghrah ability list --json
-ghrah ability show acme.reporting
-ghrah ability verify acme.reporting
-
-# 卸载必须显式给 @version 或 --all
-ghrah ability uninstall acme.reporting@1.4.0
-ghrah ability uninstall acme.reporting --all --yes
-```
-
-`--distro` 选择目标发行版：省略时取 `boot.toml` 默认项的发行版段；没有默认项会报错并列出可用发行版，不会"自动挑唯一一个"。`--python` 显式指定解释器：给定时不再回退，缺少所需模块直接报错；省略时按作者环境（`VIRTUAL_ENV`、当前目录的 `.venv`）或目标发行版的 `current/env/.venv` 逐级探测。`--json` 由目标运行时在 stdout 输出恰好一个 JSON 对象，工具链原样透传，不重排、不追加字段；提示与日志一律写 stderr。
-
-当前进度：`build` 已可用（走 core P0 的 `ghrah.ability.tools.build`，只承诺 `<dir> [--check]`）。`install`/`list`/`show`/`verify`/`refresh`/`uninstall` 需要目标运行时提供 `ghrah.ability.tools.cli`（ghrah-core P2/P5）；未提供时命令显式失败并说明缺少的模块，不会退化成"看起来能用"的空实现。工具链自身的错误（找不到解释器、缺模块、缺默认发行版、保留名冲突）沿用统一错误信封，`scope` 为 `ability`；退出码约定为 0 成功、1 领域/校验失败、2 参数错误，core 的退出码原样返回。
+服务级的 `start/stop` 改变当次运行，`enable/disable` 持久化下次开机的选择。安装代可独立部署，预检读取实例数据根上的 SQLite 策略，校验发行版的有效开机图，再切换 `current`。空数据根可直接首装。
 
 ## 更新已安装实例
 
+从已有发布目录更新时，`--check` 比较运行描述和依赖清单共同决定的安装代身份。
+
 ```sh
-ghrah distro update local --check                      # 只比较当前安装代与候选提交
+ghrah distro update local --release ./dist/ghrah-next --check
 ghrah distro stop local
-ghrah distro update local                              # 默认用源码仓 HEAD 构建并切换
+ghrah distro update local --release ./dist/ghrah-next
 ghrah distro start local
-# 也可直接安装已构建的发布目录：
-ghrah distro update local --release /path/to/candidate
+```
+
+也可以从源码更新。`--check` 仅比较源码提交，不执行构建。
+
+```sh
+ghrah distro update local --repo . --check
+ghrah distro stop local
+ghrah distro update local --repo .
+ghrah distro start local
 ```
 
 省略 `--release` 时，`update` 先解析候选提交（省略 `--ref` 时用 `HEAD`），按 `examples/ghrah/distribution.toml` 构建发行版交付目录（默认落在 `GHRAH_HOME/.cache/update-build-v1/<实例>/<提交前 7 位>`，`--out` 可覆盖），再走同一条安装流程切换。源码仓依次取 `--repo`、环境变量 `GHRAH_MONOREPO_ROOT`、实例 `distro.toml` 的 `distro.repo.path`／`distro.repo.url`；都没有时，当前目录是 Git 仓就用当前目录，否则在当前目录的一级子目录里找唯一含所选清单的 Git 仓（例如工作区根目录下的 `ghrah-monorepo/`），命中后把该路径写回实例的 `distro.repo.path`，之后在任意目录更新都不再需要参数。`--ref` 接受分支、标签、提交编号和 `HEAD`，`--fetch` 在构建前执行 `git fetch --all`，`--cache-dir`／`--no-cache` 控制组件缓存，`--distribution-manifest` 指定所选提交中相对仓根的清单。实例须先停止；未安装的实例名会直接报错。
 
-`--check` 仅比较安装代标识。实际更新在停机后校验候选代和实例策略，通过后保存快照并切换 `current`。候选未就绪时可回退到通过正式预检的 `last-good`。若候选已就绪，停机后可用先前固定的正式发布目录显式装回。正常换代共享实例数据根上的开机策略。
+实际换代会预检候选代，保存数据快照并切换 `current`。候选未就绪时可回退到通过预检的 `last-good`。若候选已就绪，可在停机后用保留的正式发布目录显式装回。正常换代共享实例数据根上的开机策略。
 
 ## 配置实例与 CLI
 
@@ -189,100 +121,26 @@ ghrah distro update local --release /path/to/candidate
 GHRAH_SUBJECT_ABILITY_SOURCE = "builtin"
 ```
 
-该表接受 `GHRAH_SUBJECT_` 前缀变量。数据路径、主机和端口由工具链的现有配置管理，同名冲突会报错。能力安装根（`GHRAH_SUBJECT_ABILITY_INSTALL_ROOT`）默认由工具链按实例注入，无需手写；只有要多实例共享一份存储根时才在此覆盖。编辑配置后重新启动实例即可应用。
+该表只接受 `GHRAH_SUBJECT_` 前缀的字符串变量。运行时的服务配置由发行版提供。工具链不再注入旧版 Ability 安装根，也不再设置 Subject 与 WebUI 的监听端口。
 
 ```sh
-ghrah distro config show generic
-ghrah distro config get generic runtime.subject_port --json
-ghrah distro stop generic
-ghrah distro config set generic runtime.subject_port 4222
-ghrah distro config set generic distro.ref.source branch:main
-ghrah distro config set generic distro.ref.fetch_on_update true
-ghrah self status
-ghrah self config set self.log_tail 200
-ghrah self config set self.output json
+ghrah distro config show local
+ghrah distro config get local data.snapshot_keep --json
+ghrah distro stop local
+ghrah distro config set local data.snapshot_keep 4
+ghrah distro default local
 ghrah self config show
-```
-
-| 实例可写键 | 类型与含义 |
-| --- | --- |
-| runtime.subject_port／runtime.webui_port | 1–65535 整数，两端口不能相同，下次启动生效 |
-| distro.ref.source | latest／branch:NAME／tag:NAME／commit:SHA；后续安装更新的候选来源 |
-| distro.ref.gate | 当前只可写 basic |
-| distro.ref.fetch_on_update | true／false，执行更新时的默认 fetch 行为 |
-| data.root | 绝对路径或 ~ 路径，空字符串使用默认数据盘；只允许无已有数据时设置到空目标 |
-| data.snapshot_keep | 0–10000 整数，更新时保留的快照数量；0 表示不保留 |
-
-`get/show` 显示有效值、来源和生效时机，只展示支持的配置，不回显未知人工字段。`set` 要求实例停止，检查类型和范围、保留注释和无关内容，并保存上一份 `<文件>.bak` 后原子替换。检测到外部并发编辑则拒绝覆盖；已有数据根迁移和数据认领必须单独处理，不能通过改路径静默完成。
-
-来源字段 `distro.repo.path/url` 可通过 get/show 只读查看，不通过 config set 改写；ref.source 也支持 tag:NAME。
-
-CLI 首轮支持 `self.output = text/json`（支持 JSON 的命令默认输出格式）与 `self.log_tail = 0..10000`（日志默认尾行数）。显式 `--json/--tail` 优先；配置命令本身使用显式输出参数，以便修复已有偏好。self status 显示工具版本、解释器及安装路径，self doctor／doctor 检查安装域。CLI 自我更新尚未实施。
-
-## 本地开发快环（dev）
-
-dev 从**工作树**（含未提交改动）增量构建并本地起服，用于改完代码立刻看到效果。它只读写 `<安装域>/<实例>/.dev/`，不重指 `current`，也不改变 `install`／`runtime`／`start` 的既有行为。
-
-前置：该实例已安装并重指过 `current`（`install`／`create` 的产物），且 `distro.toml` 的 `[distro.repo].path` 指向有效的源码仓工作树。远程 `url` 来源的实例没有本地工作树，dev 无法使用；请改用本地路径安装，或另建一个以本地检出为来源的实例。
-
-省略 `--distro` 时，dev 按 `boot.toml` 的 `default` → `last_good` → `fallback` 依次取第一个**确实已安装**的实例：悬空条目（指向已删除的发行版）跳过并告警，全部不可用才报错并列出可选项。dev 只借实例的配置（端口／数据盘／能力根）与 `.dev/` 命名空间，所以不该被一份过期的引导菜单卡住；要固定用某个实例就显式给 `--distro <实例名>`。`start`／`stop` 等引导命令仍以 `boot.toml` 为准，不做这种回退。
-
-```sh
-ghrah dev status            # 对比工作树与上次 dev 构建，报「全量 / 增量（哪些包）」+ 会话状态
-ghrah dev run               # 构建后前台起服；已在跑则先停、回收端口，再重启
-ghrah dev run --no-restart  # 只构建／升级，不起服
-ghrah dev run --full        # 忽略指纹强制全量重建
-ghrah dev run --no-browser  # 起服但不自动打开浏览器
-ghrah dev stop              # 停止 dev 会话（收束整棵进程树）
-ghrah dev reset             # 清空 .dev（含产物），下次必然全量
-```
-
-动词沿用本仓既有词汇（`start`／`stop`）：`run` 表示"前台跑起来并监督"，`stop` 表示停止。
-`up`／`down` 保留为别名（等价于 `run`／`stop`），旧脚本无需改动。
-
-`dev run` 是**幂等**的「确保按当前工作树跑起来」：已有 dev 会话就先停止并**等端口真正释放**再起，不会出现「已在运行就跳过」的空操作，也不会因端口未回收而绑定失败。发布态会话占用同一对端口时同样会让位。
-
-`dev run` 是**前台**命令：起服后在当前终端持续监督，直到 Ctrl-C（或在另一终端执行 `ghrah dev stop`）。就绪后控制台会打印访问地址：
-
-```text
-[dev] ===== 开发服务已就绪 =====
-[dev]   前端页面  http://localhost:5173
-[dev]   后端接口  http://127.0.0.1:4112
-[dev]   服务检查  http://127.0.0.1:4112/health
-[dev]   实时连接  ws://127.0.0.1:4112/ws
-[dev]   运行日志  <安装域>/<实例>/.dev/dev.log
-```
-
-开发快环默认自动打开浏览器。可用 `--no-browser` 关闭。Subject 与前端子进程的 stdout/stderr（含 uvicorn 的就绪行与请求日志）和监督侧的 INFO 记录追加写入 `.dev/dev.log`。日志文件打不开时，子进程输出回到当前终端。日志跨会话追加，无自动轮转。`dev reset` 会连同构建产物一起删除日志。
-
-声明 `release = 1` 的源码按默认发行版确定参与开发构建的组件。各 Python wheel 单独计算指纹，只改某个 Python 包时重编并重装对应 wheel。发行成员、构建声明、依赖锁、解释器版本或 Web 源码变化时，重建交付物和隔离的开发环境。首次运行会完整构建 Python 和 Web 产物。
-
-dev 与发布态共用端口：起服前若存在 boot 会话会先停止它，同一时间只运行一个形态。dev 专用 venv 位于 `.dev/gen/env/.venv`，指纹基线在 `.dev/state.json`，会话 pid 在 `.dev/dev.pid`（与旧 `ghrah-bootloader` 的 dev 同路径、同格式，可直接互相接管）。
-
-`dev` 根据被构建源码的 `.python-version` 选择解释器。旧工作区构建把解释器请求写入 `manifest.json`，源码缺少版本声明时沿用 3.11 基线。新版发行版按 `runtime-plan.json` 中的完整 Python 版本安装。 [安装带运行描述的发布目录](#安装带运行描述的发布目录)
-
-调试时把 `-v`／`--verbose` 放在子命令之前（`ghrah -v dev run`）。Windows 上运行中的 Python 持有 `.pyd`／`.pyc` 文件锁，因此「停旧 → 装 → 起新」的顺序不可颠倒；构建阶段可以让旧服继续跑。
-
-## 源码构建与诊断
-
-```sh
-ghrah build --repo /path/to/ghrah-monorepo --ref commit:COMMIT --out /path/to/output
 ghrah self doctor
 ```
-
-旧工作区的 `ghrah.toml` 用 `workspace.default_distro` 选择默认组合。`ghrah build --distro NAME` 可以显式选择组合。对于声明 `release = 1` 的源码，旧工作区构建和 `dev` 共用组件解析规则。
-
-每个选中的组件在 `component.toml` 的 `[build]` 中声明 `delivery = "wheel"`、`"tarball"` 或 `"web"`。Wheel 声明 `imports` 模块名，可用 `extras` 启用原生包的可选运行依赖。Web 页面组件声明 `assets` 相对路径。仅用于构建的组件通过 `depends_on` 引入。发行版的 `roots` 选择宿主的 Python 控制台入口。
-
-旧工作区产物的 `manifest.json` 记录制品及摘要，`release.json` 记录所选成员、导入探针和宿主入口。正式具名实例使用新版发布目录，通过 `ghrah distro install --release` 安装，并使用 `ghrah distro update` 或 `ghrah distro status` 管理。
 
 ## 验证
 
 ```sh
 uv run pytest -q
-uv run ruff check .
-uv run ruff format --check .
+uv run pytest -q -m integration
+uv run ruff check src tests
+uv run ruff format --check src tests
 uv build
 ```
 
-默认不运行 integration 标记的真实 monorepo 构建／全栈用例；需要时执行 uv run pytest -q -m integration，并准备相应依赖和环境。测试使用临时安装域，不以真实用户发行版作测试对象。
+默认测试使用临时安装域。集成测试额外执行 uv 与 pnpm 的真实组件构建。

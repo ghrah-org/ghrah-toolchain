@@ -4,14 +4,11 @@
 
 """Windows 进程探测与目录链接原语（nt 分派目标的唯一落位）。
 
-仅在 ``os.name == "nt"`` 时被 :mod:`ghrah_toolchain.runtime_ref` /
-:mod:`ghrah_toolchain.boot` 分派进入；本模块可在任意平台安全 import
+本模块可在任意平台安全 import
 （``ctypes`` 标准库恒在；``_winapi`` 仅 Windows 存在，try-import 守卫）。
 
 - :func:`pid_alive` —— OpenProcess + GetExitCodeProcess 三值探测
   （``None`` = 探测不可用；fail-closed 语义由调用方决定）；
-- :func:`process_image` —— OpenProcess + QueryFullProcessImageNameW 取进程
-  映像全路径（stop 护栏：pid 是否仍属于 ghrah-toolchain 家族）；
 - :func:`repoint_dir_link` / :func:`create_junction` —— 目录链接三级回退
   重指（symlink+replace → 删旧建新 symlink → junction）。
 
@@ -28,9 +25,9 @@ from pathlib import Path
 
 from ghrah_toolchain.errors import ToolchainError, WinProcError
 
-__all__ = ["create_junction", "pid_alive", "process_image", "repoint_dir_link"]
+__all__ = ["create_junction", "pid_alive", "repoint_dir_link"]
 
-# OpenProcess 最小权限：查询受限信息（存活探测与映像名查询够用）
+# OpenProcess 最小权限：查询受限信息（用于存活探测）
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 # GetExitCodeProcess 的「仍在运行」哨兵值。陷阱：进程真实退出码恰为 259
 # 时会被误判存活（Windows 工具链通病）——实验级接受，真机验收观察项。
@@ -148,35 +145,6 @@ def pid_alive(pid: int) -> bool | None:
         if not k32.GetExitCodeProcess(handle, exit_code):
             return None
         return exit_code.value == _STILL_ACTIVE
-    finally:
-        _close_handle(k32, handle)
-
-
-# ── 进程映像名（stop 护栏） ─────────────────────────────────
-
-
-def process_image(pid: int) -> str | None:
-    """进程映像全路径（``QueryFullProcessImageNameW``）；不可用返回 ``None``。
-
-    ``None`` 时调用方应告警跳过护栏（对齐 posix 无 /proc 的降级语义）。
-    """
-    k32 = _get_kernel32()
-    if k32 is None:
-        return None
-    handle = _open_process(k32, pid)
-    if not handle:
-        return None
-    try:
-        _configure(
-            k32.QueryFullProcessImageNameW,
-            ctypes.c_int,
-            (ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32)),
-        )
-        size = ctypes.c_uint32(1024)
-        buf = ctypes.create_unicode_buffer(1024)
-        if not k32.QueryFullProcessImageNameW(handle, 0, buf, size):
-            return None
-        return buf.value
     finally:
         _close_handle(k32, handle)
 

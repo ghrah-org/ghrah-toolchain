@@ -10,8 +10,8 @@ from pathlib import Path
 from ghrah_toolchain.build import _sha256_file
 from ghrah_toolchain.component_build import verify_component_artifacts
 from ghrah_toolchain.errors import BuildError
+from ghrah_toolchain.locks import acquire_path_lock
 from ghrah_toolchain.manifest import ManifestError
-from ghrah_toolchain.runtime_ref import acquire_path_lock
 
 logger = logging.getLogger(__name__)
 PLAN = "runtime-plan.json"

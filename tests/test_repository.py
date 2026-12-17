@@ -8,7 +8,7 @@ import shutil
 import subprocess
 
 import pytest
-import test_install_packages as support
+import repository_fixture as support
 
 from ghrah_toolchain.cli import main
 from ghrah_toolchain.errors import RuntimeRefError
@@ -17,7 +17,6 @@ from ghrah_toolchain.runtime_ref import RefSource, RuntimeRefManager
 
 home = support.home
 repo = support.repo
-fake_build = support.fake_build
 
 
 @pytest.fixture

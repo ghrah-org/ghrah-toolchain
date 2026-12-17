@@ -11,19 +11,19 @@ from pathlib import Path
 
 import psutil
 import pytest
-import test_install_packages as install_support
-from formal_generation_fixture import write_plan
+import repository_fixture as install_support
+from formal_generation_fixture import generation, write_plan
 
 from ghrah_toolchain.cli import _build_parser, _service_argv, main
 from ghrah_toolchain.errors import RuntimeRefError
 from ghrah_toolchain.init_generation import PINS, PLAN
 from ghrah_toolchain.layout import BootToml
+from ghrah_toolchain.locks import _lock_is_stale
 from ghrah_toolchain.materialize import FINGERPRINT_NAME, GENERATION_TOML, generation_fingerprint
-from ghrah_toolchain.runtime_ref import RuntimeRefManager, _lock_is_stale
+from ghrah_toolchain.runtime_ref import RuntimeRefManager
 
 home = install_support.home
 repo = install_support.repo
-fake_build = install_support.fake_build
 
 
 def test_named_service_route_keeps_whole_instance_command():
@@ -131,22 +131,24 @@ def test_prototype_install_options_are_retired(home, tmp_path, option):
 def test_config_preserves_toml11_comments_unknown_keys_and_backup(home, capsys):
     root = home / "demo"
     root.mkdir(parents=True)
+    generation(root / "generations" / "v1")
+    (root / "current").symlink_to(root / "generations" / "v1", target_is_directory=True)
     path = root / "distro.toml"
     original = """# 用户维护的说明
 distro = {
  scenario = "\\x41\\e",
 }
 secret = "do-not-display"
-[runtime]
-subject_port = 4112 # 本机端口
+[data]
+snapshot_keep = 3 # 快照保留数
 [custom]
 untouched = [1, 2]
 """
     path.write_text(original)
-    assert main(["config", "set", "demo", "runtime.subject_port", "4321"]) == 0
+    assert main(["config", "set", "demo", "data.snapshot_keep", "4"]) == 0
     capsys.readouterr()
     rewritten = path.read_text()
-    assert "# 用户维护的说明" in rewritten and "# 本机端口" in rewritten
+    assert "# 用户维护的说明" in rewritten and "# 快照保留数" in rewritten
     parsed = tomllib.loads(rewritten)
     assert parsed["custom"] == {"untouched": [1, 2]}
     assert parsed["distro"]["scenario"] == "A\x1b"
@@ -155,9 +157,11 @@ untouched = [1, 2]
     assert "do-not-display" not in capsys.readouterr().out
     before = path.read_bytes()
     for key, value in [
-        ("runtime.subject_port", "true"),
+        ("data.snapshot_keep", "true"),
+        ("runtime.subject_port", "4112"),
         ("data.root", "relative"),
         ("distro.ref.gate", "full"),
+        ("distro.ref.source", "latest"),
         ("secret", "overwrite"),
     ]:
         assert main(["config", "set", "demo", key, value]) == 1
@@ -167,6 +171,8 @@ untouched = [1, 2]
 def test_config_does_not_move_existing_data(home, tmp_path):
     root = home / "demo"
     (root / "data").mkdir(parents=True)
+    generation(root / "generations" / "v1")
+    (root / "current").symlink_to(root / "generations" / "v1", target_is_directory=True)
     (root / "distro.toml").write_text("")
     (root / "data" / "subject.db").write_bytes(b"business-data")
     assert main(["config", "set", "demo", "data.root", str(tmp_path / "other")]) == 1
@@ -185,11 +191,12 @@ def test_starting_supervisor_blocks_config_and_update(home, releases, capsys):
         "pid": os.getpid(),
         "created": psutil.Process().create_time(),
         "state": "starting",
+        "backend": "init",
         "generation": "2026.09",
     }
     (root / ".session.json").write_text(json.dumps(record))
     before = (root / "distro.toml").read_bytes()
-    assert main(["config", "set", "demo", "runtime.subject_port", "4321"]) == 1
+    assert main(["config", "set", "demo", "data.snapshot_keep", "4"]) == 1
     assert main(["update", "demo", "--release", str(second), "--json"]) == 1
     assert "后台管理进程仍在运行" in capsys.readouterr().out
     assert (root / "distro.toml").read_bytes() == before
@@ -202,7 +209,7 @@ def test_self_config_is_separate_and_preferences_are_consumed(home, capsys):
     assert json.loads(capsys.readouterr().out)["data"] == []
     assert main(["self", "status"]) == 0
     assert json.loads(capsys.readouterr().out)["scope"] == "toolchain"
-    assert main(["self", "config", "set", "runtime.subject_port", "4321", "--json"]) == 1
+    assert main(["self", "config", "set", "data.snapshot_keep", "4", "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["scope"] == "toolchain"
     assert not (home / "boot.toml").exists()
     assert not list(home.glob("*/distro.toml"))
@@ -270,6 +277,8 @@ def test_concurrent_manual_edit_is_not_overwritten(home, monkeypatch):
 def test_replace_failure_preserves_original_and_reports_json(home, monkeypatch, capsys):
     root = home / "demo"
     root.mkdir(parents=True)
+    generation(root / "generations" / "v1")
+    (root / "current").symlink_to(root / "generations" / "v1", target_is_directory=True)
     path = root / "distro.toml"
     path.write_text("# manual\n")
     real_replace = os.replace
@@ -280,30 +289,10 @@ def test_replace_failure_preserves_original_and_reports_json(home, monkeypatch, 
         real_replace(source, destination)
 
     monkeypatch.setattr(os, "replace", fail_target)
-    assert main(["config", "set", "demo", "runtime.subject_port", "4321", "--json"]) == 1
+    assert main(["config", "set", "demo", "data.snapshot_keep", "4", "--json"]) == 1
     assert "simulated disk failure" in json.loads(capsys.readouterr().out)["diagnostics"][0]
     assert path.read_text() == "# manual\n"
     assert not list(root.glob(".distro.toml.*"))
-
-
-def test_failed_rollback_keeps_recovery_artifacts(home, repo, fake_build, monkeypatch):
-    support = install_support
-    support._write_packages_distro(home, repo)
-    RuntimeRefManager().ensure(distro="generic")
-    candidate = install_support._commit(repo, "b", "2026-10-01T10:00:00 +0000")
-
-    def fail(*args, **kwargs):
-        raise OSError("simulated write failure")
-
-    monkeypatch.setattr(RuntimeRefManager, "_write_boot_toml", fail)
-    monkeypatch.setattr(RuntimeRefManager, "_rollback", fail)
-    with pytest.raises(RuntimeRefError, match="回退未完成"):
-        RuntimeRefManager().ensure(distro="generic", update=True)
-    tree = (home / "generic" / "current").resolve()
-    assert tree.is_dir()
-    from ghrah_toolchain.materialize import read_generation
-
-    assert read_generation(tree).base_commit == candidate
 
 
 @pytest.mark.parametrize(
@@ -320,3 +309,75 @@ def test_failed_rollback_keeps_recovery_artifacts(home, repo, fake_build, monkey
 def test_aliases_use_same_handler(canonical, alias):
     parser = _build_parser()
     assert parser.parse_args(canonical).func is parser.parse_args(alias).func
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["dev"],
+        ["ability"],
+        ["check"],
+        ["metadata", "--manifest-path", "ghrah.toml"],
+        ["build", "--out", "dist"],
+        ["build", "--distro", "demo", "--out", "dist"],
+        ["install", "demo", "--repo", "."],
+        ["start", "demo", "--no-verify"],
+    ],
+)
+def test_old_workspace_entry_points_are_not_available(args):
+    with pytest.raises(SystemExit) as exc:
+        _build_parser().parse_args(args)
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("operation", ["start", "stop", "restart"])
+def test_legacy_session_is_read_only(home, operation, monkeypatch):
+    from ghrah_toolchain import instances
+    from ghrah_toolchain.runtime_ref import repoint_current
+
+    root = home / "demo"
+    generation(root / "generations" / "v1")
+    repoint_current(root, "v1")
+    path = root / ".session.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "token": "a" * 32,
+                "pid": 123,
+                "created": 1.0,
+                "state": "running",
+                "generation": "old",
+            }
+        )
+    )
+    original = path.read_bytes()
+    monkeypatch.setattr(instances, "_process", lambda *_: pytest.fail("不得接管旧进程"))
+    assert instances.instance_status("demo", live=True)["state"] == "legacy"
+    assert main([operation, "demo"]) == 1
+    assert path.read_bytes() == original
+
+
+def test_restart_validates_current_before_stop(home, monkeypatch):
+    from ghrah_toolchain import instances
+    from ghrah_toolchain.runtime_ref import repoint_current
+
+    root = home / "demo"
+    (root / "generations" / "old").mkdir(parents=True)
+    repoint_current(root, "old")
+    monkeypatch.setattr(instances, "stop_instance", lambda *_a, **_kw: pytest.fail("不得停机"))
+    assert main(["restart", "demo"]) == 1
+
+
+@pytest.mark.parametrize("pidfile", [".dev/dev.pid", ".boot.pid"])
+def test_legacy_process_blocks_start(home, pidfile):
+    from ghrah_toolchain.runtime_ref import repoint_current
+
+    root = home / "demo"
+    generation(root / "generations" / "v1")
+    repoint_current(root, "v1")
+    path = root / pidfile
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(str(os.getpid()))
+    assert main(["start", "demo"]) == 1
+    assert not (root / ".session.json").exists()

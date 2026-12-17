@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 def require_git() -> None:
     if shutil.which("git") is None:
         raise RuntimeRefError(
-            "从源码仓安装／更新需要 Git；请安装 Git 并确保 git 在 PATH 中。"
+            "从源码仓构建或更新需要 Git；请安装 Git 并确保 git 在 PATH 中。"
             "已安装实例的 start/stop/status/logs 不需要 Git。"
         )
 
@@ -110,7 +110,7 @@ class RemoteRepository:
     @contextlib.contextmanager
     def prepare(self, *, refresh: bool, allow_clone: bool):
         """同一 URL 的 clone／fetch／固定提交构建持同一锁，避免并发移动引用。"""
-        from ghrah_toolchain.runtime_ref import acquire_distro_lock
+        from ghrah_toolchain.locks import acquire_distro_lock
 
         require_git()
         with acquire_distro_lock(self.root):

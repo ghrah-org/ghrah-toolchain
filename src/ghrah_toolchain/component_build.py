@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from packaging.specifiers import SpecifierSet
 from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 
-from ghrah_toolchain.build import _archive_source, _run, _sha256_file, normalize_commit
+from ghrah_toolchain.build import _archive_source, _sha256_file, normalize_commit
 from ghrah_toolchain.component import (
     Component,
     check_delivery_spelling,
@@ -26,8 +26,8 @@ from ghrah_toolchain.component import (
 )
 from ghrah_toolchain.errors import BuildError
 from ghrah_toolchain.manifest import ManifestError, _within
-from ghrah_toolchain.materialize import pnpm_command
 from ghrah_toolchain.native_artifact import host_target, target_parts, verify_native
+from ghrah_toolchain.process import pnpm_command, run_command
 from ghrah_toolchain.service import check_service_artifacts, load_service
 from ghrah_toolchain.wheel_artifact import verify_wheel
 
@@ -56,7 +56,7 @@ def _tool_versions(
             versions[tool] = None
             continue
         prefix = pnpm_command() if tool == "pnpm" else [tool]
-        result = _run([*prefix, "--version"], cwd=cwd, check=False, env=environment)
+        result = run_command([*prefix, "--version"], cwd=cwd, check=False, env=environment)
         output = result.stdout or result.stderr
         match = _TOOL_VERSION.search(output) if not result.returncode else None
         version = match[1] if match else None
@@ -129,7 +129,7 @@ def _execute(component: Component) -> dict:
             continue
         try:
             versions = _tool_versions(task, cwd)
-            _run(_task_command(task, program=_local_program(task, cwd)), cwd=cwd)
+            run_command(_task_command(task, program=_local_program(task, cwd)), cwd=cwd)
         except (BuildError, OSError) as exc:
             raise BuildError(f"tasks.{name} ({task['phase']}): {exc}") from exc
         completed[name] = recorded[key] = name
@@ -190,7 +190,7 @@ def _execute_isolated(
                     interpreter = python or sys.executable
                 if interpreter is not None:
                     command.extend(("--python", interpreter))
-            _run(
+            run_command(
                 command,
                 cwd=cwd,
                 env={

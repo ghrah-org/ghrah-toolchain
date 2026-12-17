@@ -9,7 +9,7 @@ from contextlib import ExitStack
 from graphlib import TopologicalSorter
 from pathlib import Path
 
-from ghrah_toolchain.build import _archive_source, _run, _sha256_file, normalize_commit
+from ghrah_toolchain.build import _archive_source, _sha256_file, normalize_commit
 from ghrah_toolchain.component import load_component, relative_path
 from ghrah_toolchain.component_build import (
     build_component,
@@ -27,6 +27,7 @@ from ghrah_toolchain.component_cache import (
 from ghrah_toolchain.distribution import Distribution, load_distribution
 from ghrah_toolchain.errors import BuildError
 from ghrah_toolchain.manifest import _acyclic, _reference
+from ghrah_toolchain.process import run_command
 from ghrah_toolchain.release_output import (
     PINS,
     PLAN,
@@ -195,7 +196,7 @@ def build_distribution(
         built.check()
         plan = assemble_runtime_plan(built, release, commit, digests)
         if (source / "uv.lock").is_file():
-            exported = _run(
+            exported = run_command(
                 [
                     "uv",
                     "export",

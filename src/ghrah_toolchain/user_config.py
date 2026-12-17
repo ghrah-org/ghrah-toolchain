@@ -10,16 +10,11 @@ from typing import Any
 
 from ghrah_toolchain.errors import ToolchainError
 from ghrah_toolchain.layout import DistroToml, ghrah_root, resolve_distro_root
-from ghrah_toolchain.runtime_ref import RefSource, acquire_distro_lock
+from ghrah_toolchain.locks import acquire_distro_lock
 from ghrah_toolchain.toml_io import edit_toml, read_toml
 
 # 用户能写的键是白名单；未知人工字段保留，但不经 config show 回显。
 DISTRO_DEFAULTS = {
-    "runtime.subject_port": 4112,
-    "runtime.webui_port": 5173,
-    "distro.ref.source": "latest",
-    "distro.ref.gate": "basic",
-    "distro.ref.fetch_on_update": False,
     "data.root": "",
     "data.snapshot_keep": 3,
 }
@@ -42,19 +37,13 @@ def validate_value(key: str, value: Any) -> None:
         raise ToolchainError(f"不支持的配置键: {key}")
     if type(value) is not type(default):
         raise ToolchainError(f"{key} 类型错误，需要 {type(default).__name__}")
-    if key in {"runtime.subject_port", "runtime.webui_port"} and not 1 <= value <= 65535:
-        raise ToolchainError(f"{key} 必须在 1–65535 之间")
     if key in {"data.snapshot_keep", "self.log_tail"} and not 0 <= value <= 10000:
         raise ToolchainError(f"{key} 必须在 0–10000 之间")
-    if key == "distro.ref.source":
-        RefSource.parse(value)
     if key == "distro.repo.url" and value:
         from ghrah_toolchain.repository import RepositorySource
 
         if not RepositorySource.parse(value).remote:
             raise ToolchainError("distro.repo.url 必须是 Git URL")
-    if key == "distro.ref.gate" and value != "basic":
-        raise ToolchainError("目前只支持 basic 基础检查，full/data 检查尚未实现")
     if key == "self.output" and value not in {"text", "json"}:
         raise ToolchainError("self.output 只能是 text 或 json")
     if key == "data.root" and value and not Path(value).expanduser().is_absolute():
@@ -85,9 +74,7 @@ def config_view(name: str | None = None) -> dict[str, dict]:
     result = {}
     for key, default in defaults.items():
         value, explicit = _lookup(data, key, default)
-        # 历史门禁可读以便修正；本轮不把它误报为可执行。
-        if not (key == "distro.ref.gate" and value in ("full", "data")):
-            validate_value(key, value)
+        validate_value(key, value)
         result[key] = {
             "value": value,
             "source": str(path) if explicit else "default",
@@ -95,7 +82,7 @@ def config_view(name: str | None = None) -> dict[str, dict]:
                 "next-command"
                 if not name
                 else "next-install-or-update"
-                if key.startswith(("distro.ref.", "distro.repo."))
+                if key.startswith("distro.repo.")
                 else "next-update"
                 if key == "data.snapshot_keep"
                 else "next-start"
@@ -123,15 +110,10 @@ def set_config(key: str, raw: str, *, name: str | None = None) -> dict:
 
             assert_instance_stopped(root)
             config = DistroToml.load(root)
-            from ghrah_toolchain.materialize import read_generation
+            from ghrah_toolchain.init_generation import require_formal_generation
             from ghrah_toolchain.runtime_ref import RuntimeRefManager
 
-            generation = read_generation(root / "current")
-            if generation and generation.runtime_plan_sha256:
-                if key in {"runtime.subject_port", "runtime.webui_port"}:
-                    raise ToolchainError("新版发行版在运行描述中配置 Observer 端口")
-            else:
-                RuntimeRefManager()._guard_not_running(config)
+            require_formal_generation(RuntimeRefManager().resolve(name).path)
             # 防止把已有数据静默切到空盘；数据迁移另设流程。
             if key == "data.root" and value != config.data_root:
                 from ghrah_toolchain.layout import DistroLayout, resolve_data_root
@@ -160,13 +142,5 @@ def set_config(key: str, raw: str, *, name: str | None = None) -> dict:
                     for protected in (other_root.resolve(), other_data.resolve()):
                         if target.is_relative_to(protected) or protected.is_relative_to(target):
                             raise ToolchainError(f"数据目录与另一个实例的目录重叠: {other}")
-            ports = {
-                "runtime.subject_port": config.subject_port,
-                "runtime.webui_port": config.webui_port,
-            }
-            if key in ports:
-                ports[key] = value
-                if len(set(ports.values())) != 2:
-                    raise ToolchainError("后端与前端端口不能相同")
         edit_toml(path, {key: value}, backup=True)
     return config_view(name)[key]

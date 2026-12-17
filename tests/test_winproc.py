@@ -33,8 +33,6 @@ class FakeKernel32:
     open_last_error: int = 0
     exit_code: int = 259  # STILL_ACTIVE
     get_exit_ok: bool = True
-    image_result: str | None = r"C:\venv\Scripts\python.exe"
-    query_image_ok: bool = True
 
     def OpenProcess(self, access, inherit, pid):  # noqa: N802
         FakeKernel32._open_calls.append((access, inherit, pid))
@@ -45,12 +43,6 @@ class FakeKernel32:
         if not FakeKernel32.get_exit_ok:
             return 0
         out.value = FakeKernel32.exit_code
-        return 1
-
-    def QueryFullProcessImageNameW(self, handle, flags, buf, size):  # noqa: N802
-        if not FakeKernel32.query_image_ok or FakeKernel32.image_result is None:
-            return 0
-        buf.value = FakeKernel32.image_result
         return 1
 
     def CloseHandle(self, handle):  # noqa: N802
@@ -70,8 +62,6 @@ def fake_kernel32(monkeypatch: pytest.MonkeyPatch) -> type[FakeKernel32]:
     FakeKernel32.open_last_error = 0
     FakeKernel32.exit_code = 259
     FakeKernel32.get_exit_ok = True
-    FakeKernel32.image_result = r"C:\venv\Scripts\python.exe"
-    FakeKernel32.query_image_ok = True
     FakeKernel32.last_error_value = 0
     monkeypatch.setattr(winproc, "_get_kernel32", lambda: FakeKernel32())
     monkeypatch.setattr(
@@ -126,29 +116,6 @@ def test_pid_alive_opens_with_limited_access(fake_kernel32) -> None:
     assert inherit is False
     assert pid == 4242
     assert fake_kernel32._close_calls  # 句柄已关
-
-
-# ── process_image ────────────────────────────────────────────
-
-
-def test_process_image_ok(fake_kernel32) -> None:
-    fake_kernel32.image_result = r"C:\Users\me\Scripts\ghrah-toolchain.exe"
-    assert winproc.process_image(4242) == r"C:\Users\me\Scripts\ghrah-toolchain.exe"
-
-
-def test_process_image_open_fail_is_none(fake_kernel32) -> None:
-    fake_kernel32.open_result = 0
-    assert winproc.process_image(4242) is None
-
-
-def test_process_image_query_fail_is_none(fake_kernel32) -> None:
-    fake_kernel32.query_image_ok = False
-    assert winproc.process_image(4242) is None
-
-
-def test_process_image_no_kernel32_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(winproc, "_get_kernel32", lambda: None)
-    assert winproc.process_image(4242) is None
 
 
 # ── repoint_dir_link 三级回退 ─────────────────────────────────

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ghrah_toolchain.distribution_build import build_distribution
 from ghrah_toolchain.errors import RuntimeRefError, ToolchainError
-from ghrah_toolchain.init_generation import install_release
+from ghrah_toolchain.init_generation import install_release, require_formal_generation
 from ghrah_toolchain.instances import assert_instance_stopped
 from ghrah_toolchain.layout import (
     DistroLayout,
@@ -22,7 +22,6 @@ from ghrah_toolchain.layout import (
     ghrah_root,
     resolve_distro_root,
 )
-from ghrah_toolchain.materialize import read_generation
 from ghrah_toolchain.runtime_ref import RefSource, RuntimeRefManager
 
 #: 省略 ``--distribution-manifest`` 时使用的仓内相对路径（ghrah 上游主发行版）。
@@ -55,10 +54,19 @@ def update_from_source(
     commit = RuntimeRefManager()._resolve_candidate(  # noqa: SLF001
         source, fetch=fetch, repo=repo_path
     )
-    if check:
-        return _check(layout, name, commit, repo_path)
     if not layout.current.exists():
         raise ToolchainError(f"[{name}] 尚未安装：请先用 ghrah distro install 安装该实例")
+    entry = RuntimeRefManager().resolve(name)
+    current = require_formal_generation(entry.path)
+    if check:
+        return {
+            "name": name,
+            "current": entry.version,
+            "candidate": f"commit:{commit}",
+            "commit": commit,
+            "repo": str(repo_path),
+            "update_available": current.base_commit != commit,
+        }
     assert_instance_stopped(layout.root)
     manifest = _manifest(repo_path, distribution_manifest)
     out_dir = _out_dir(name, commit, out)
@@ -182,21 +190,3 @@ def _out_dir(name: str, commit: str, explicit: str | None) -> Path:
     if explicit:
         return Path(explicit).expanduser()
     return ghrah_root() / ".cache" / "update-build-v1" / name / commit[:7]
-
-
-def _check(layout: DistroLayout, name: str, commit: str, repo: Path) -> dict:
-    """只比较候选提交与当前安装代的源码提交，不构建、不切换。"""
-    try:
-        current = layout.current.resolve()
-    except OSError as exc:
-        raise ToolchainError(f"[{name}] 尚未安装：请先用 ghrah distro install 安装该实例") from exc
-    info = read_generation(current)
-    installed = info.base_commit if info is not None else None
-    return {
-        "name": name,
-        "current": current.name,
-        "candidate": f"commit:{commit}",
-        "commit": commit,
-        "repo": str(repo),
-        "update_available": installed != commit,
-    }

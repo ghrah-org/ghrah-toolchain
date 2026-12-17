@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import test_install_packages as install_support
+import repository_fixture as install_support
 from formal_generation_fixture import write_plan
 
 from ghrah_toolchain import instance_update

@@ -11,12 +11,9 @@ from pathlib import Path
 import pytest
 
 from ghrah_toolchain.layout import (
-    ENV_ABILITY_INSTALL_ROOT,
     BootToml,
     DistroLayout,
     DistroToml,
-    build_ability_env,
-    ensure_ability_dir,
     ghrah_root,
     list_distros,
     render_distro_toml,
@@ -33,22 +30,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_ghrah_root_env_override(home: Path, tmp_path: Path) -> None:
     assert home == tmp_path / "ghrah-home"
-
-
-def test_ensure_ability_dir_creates_distro_store(tmp_path: Path) -> None:
-    """能力安装根是发行版级目录：首次调用建出来，重复调用幂等。"""
-    layout = DistroLayout(root=tmp_path / "generic")
-    assert ensure_ability_dir(layout) == layout.ability
-    assert layout.ability == tmp_path / "generic" / "ability"
-    assert layout.ability.is_dir()
-    ensure_ability_dir(layout)
-
-
-def test_build_ability_env_points_at_distro_store(tmp_path: Path) -> None:
-    layout = DistroLayout(root=tmp_path / "generic")
-    assert build_ability_env(layout) == {
-        ENV_ABILITY_INSTALL_ROOT: str(tmp_path / "generic" / "ability")
-    }
 
 
 def test_boot_toml_missing_returns_empty(home: Path) -> None:
@@ -87,10 +68,6 @@ def test_distro_toml_missing_returns_defaults(home: Path) -> None:
     distro_dir.mkdir(parents=True)
     d = DistroToml.load(distro_dir)
     assert d.name == ""
-    assert d.ref_source == "latest"
-    assert d.ref_gate == "basic"
-    assert d.subject_port == 4112
-    assert d.webui_port == 5173
     assert d.snapshot_keep == 3
     assert d.environment == {}
 
@@ -113,21 +90,19 @@ def test_distro_environment_rejects_invalid_values(tmp_path: Path, document: str
 
 
 @pytest.mark.parametrize(
-    ("document", "scenario", "repo_path"),
+    ("document", "name", "repo_path"),
     [
         (
-            'distro = {\n scenario = "multiline",\n repo = {path = "/work/repo"},\n}\n',
+            'distro = {\n name = "multiline",\n repo = {path = "/work/repo"},\n}\n',
             "multiline",
             "/work/repo",
         ),
-        (r'distro = { scenario = "\x41" }', "A", ""),
-        (r'distro = { scenario = "\e[demo]" }', "\x1b[demo]", ""),
+        (r'distro = { name = "\x41" }', "A", ""),
+        (r'distro = { name = "\e[demo]" }', "\x1b[demo]", ""),
     ],
     ids=["multiline-inline-table", "hex-escape", "escape-character"],
 )
-def test_distro_toml_reads_toml_11(
-    home: Path, document: str, scenario: str, repo_path: str
-) -> None:
+def test_distro_toml_reads_toml_11(home: Path, document: str, name: str, repo_path: str) -> None:
     """实际配置读取入口支持 TOML 1.1 新增语法。"""
     distro_dir = home / "generic"
     distro_dir.mkdir(parents=True)
@@ -135,84 +110,8 @@ def test_distro_toml_reads_toml_11(
 
     distro = DistroToml.load(distro_dir)
 
-    assert distro.scenario == scenario
+    assert distro.name == name
     assert distro.repo_path == repo_path
-
-
-def test_distro_toml_install_mode_worktree_retired(home: Path) -> None:
-    """install_mode = "worktree" 已退役 → load 显式报错（不静默容忍）。"""
-    from ghrah_toolchain.errors import LayoutError
-
-    distro_dir = home / "generic"
-    distro_dir.mkdir(parents=True)
-    (distro_dir / "distro.toml").write_text(
-        """
-[distro]
-install_mode = "worktree"
-""",
-        encoding="utf-8",
-    )
-    with pytest.raises(LayoutError, match="已退役"):
-        DistroToml.load(distro_dir)
-
-
-def test_distro_toml_install_mode_key_retired(home: Path) -> None:
-    """install_mode 键整体退役（任何值都报错，提示删除）。"""
-    from ghrah_toolchain.errors import LayoutError
-
-    distro_dir = home / "generic"
-    distro_dir.mkdir(parents=True)
-    (distro_dir / "distro.toml").write_text(
-        """
-[distro]
-install_mode = "packages"
-""",
-        encoding="utf-8",
-    )
-    with pytest.raises(LayoutError, match="已退役"):
-        DistroToml.load(distro_dir)
-
-
-def test_distro_toml_parse(home: Path) -> None:
-    distro_dir = home / "generic"
-    distro_dir.mkdir(parents=True)
-    (distro_dir / "distro.toml").write_text(
-        """
-[distro]
-name = "generic"
-scenario = "通用协作型"
-
-[distro.repo]
-path = "/path/to/monorepo"
-
-[distro.ref]
-source = "branch:main"
-gate = "full"
-
-[distro.plugins]
-enabled = ["taskstore"]
-
-[runtime]
-subject_port = 4222
-webui_port = 5180
-
-[data]
-root = "~/.ghrah/generic/data"
-snapshot_keep = 5
-""",
-        encoding="utf-8",
-    )
-    d = DistroToml.load(distro_dir)
-    assert d.name == "generic"
-    assert d.scenario == "通用协作型"
-    assert d.repo_path == "/path/to/monorepo"
-    assert d.ref_source == "branch:main"
-    assert d.ref_gate == "full"
-    assert d.enabled_plugins == ["taskstore"]
-    assert d.subject_port == 4222
-    assert d.webui_port == 5180
-    assert d.data_root == "~/.ghrah/generic/data"
-    assert d.snapshot_keep == 5
 
 
 def test_list_distros_empty_when_root_missing(home: Path) -> None:
@@ -259,25 +158,6 @@ def test_distro_layout_paths(home: Path) -> None:
     assert layout.snapshots == home / "generic" / "snapshots"
     assert layout.current == home / "generic" / "current"
     assert layout.last_good == home / "generic" / "last-good"
-    assert layout.versions == home / "generic" / "versions"
-    assert layout.ability == home / "generic" / "ability"
-
-
-def test_list_versions_missing_dir(home: Path) -> None:
-    layout = DistroLayout(root=home / "generic")
-    assert layout.list_versions() == []
-
-
-def test_list_versions_sorted(home: Path) -> None:
-    layout = DistroLayout(root=home / "generic")
-    layout.versions.mkdir(parents=True)
-    (layout.versions / "2026.10").mkdir()
-    (layout.versions / "2026.09").mkdir()
-    (layout.versions / "not-a-dir.txt").write_text("", encoding="utf-8")
-    assert layout.list_versions() == ["2026.09", "2026.10"]
-
-
-# ── 配置写入底座 ───────────────────────────────
 
 
 def test_boot_toml_save_roundtrip_and_atomic(home: Path) -> None:
@@ -307,45 +187,22 @@ def test_boot_toml_save_escapes_values(home: Path) -> None:
     assert BootToml.load().default == 'weird"\\name/1.0'
 
 
-def test_render_distro_toml_readback(home: Path) -> None:
-    rendered = render_distro_toml(
-        name="generic",
-        repo_path="/repo/path",
-        source="branch:main",
-        gate="basic",
-        subject_port=4112,
-        webui_port=5173,
-        data_root="",
-        snapshot_keep=3,
-    )
-    distro_dir = home / "generic"
-    distro_dir.mkdir(parents=True)
-    (distro_dir / "distro.toml").write_text(rendered, encoding="utf-8")
-    d = DistroToml.load(distro_dir)
-    assert d.name == "generic"
-    assert d.repo_path == "/repo/path"
-    assert d.ref_source == "branch:main"
-    assert d.ref_gate == "basic"
-    assert d.ref_fetch_on_update is False
-    assert d.subject_port == 4112
-    assert d.webui_port == 5173
-    assert d.data_root == ""
-    assert d.snapshot_keep == 3
+def test_formal_configuration(home):
+    home.mkdir()
+    content = render_distro_toml("demo")
+    (home / "distro.toml").write_text(content)
+    assert DistroToml.load(home) == DistroToml(name="demo")
+    assert "subject_port" not in content and "webui_port" not in content
+    assert "plugins" not in content and "abilities" not in content
 
 
-def test_distro_toml_parse_fetch_on_update(home: Path) -> None:
-    distro_dir = home / "generic"
-    distro_dir.mkdir(parents=True)
-    (distro_dir / "distro.toml").write_text(
-        """
-[distro.ref]
-source = "latest"
-gate = "basic"
-fetch_on_update = true
-""",
-        encoding="utf-8",
-    )
-    assert DistroToml.load(distro_dir).ref_fetch_on_update is True
+def test_install_mode_rejected(home):
+    from ghrah_toolchain.errors import LayoutError
+
+    home.mkdir()
+    (home / "distro.toml").write_text('[distro]\ninstall_mode="worktree"')
+    with pytest.raises(LayoutError, match="install_mode"):
+        DistroToml.load(home)
 
 
 def test_snapshots_dir_rules(home: Path) -> None:

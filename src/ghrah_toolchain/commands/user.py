@@ -68,7 +68,6 @@ def _start(parser):
         "--restore-snapshot", action="store_true", help="恢复最近的数据备份，会丢失备份之后的改动"
     )
     parser.add_argument("--yes", action="store_true", help="确认恢复数据备份，不再询问")
-    parser.add_argument("--no-browser", action="store_true", help=SUPPRESS)
 
 
 def _stop(parser):
@@ -103,7 +102,7 @@ def _config(parser, *, scope, handler):
         if scope == "distro":
             _target(sub)
         if action != "show":
-            sub.add_argument("key", help="配置项名称，例如 runtime.subject_port 或 self.output")
+            sub.add_argument("key", help="配置项名称，例如 data.snapshot_keep 或 self.output")
         if action == "set":
             sub.add_argument("value", help="要保存的值；整数直接填写，布尔值使用 true/false")
         _json(sub)
