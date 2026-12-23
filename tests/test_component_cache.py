@@ -45,6 +45,14 @@ def source(tmp_path):
     return load_component(root / "component.toml", root=root)
 
 
+def test_license_change_invalidates_scoped_source(source, tmp_path):
+    _, original = scope_snapshot(source, tmp_path / "original")
+    source.path.write_text('license = "MIT"\n' + MANIFEST)
+    updated = load_component(source.path, root=source.root)
+    _, changed = scope_snapshot(updated, tmp_path / "changed")
+    assert changed != original
+
+
 def test_snapshot_fingerprint_uses_selected_source_and_forwarded_environment(
     source, tmp_path, monkeypatch
 ):
@@ -134,6 +142,17 @@ def _release(source, stage, commit):
         )
     )
     return release
+
+
+@pytest.mark.parametrize("value", ["Apache-2.0", "", None])
+def test_release_rejects_inconsistent_license(source, tmp_path, value):
+    out = _release(source, tmp_path / "first", "a" * 40)
+    path = out / "build-receipt.json"
+    receipt = json.loads(path.read_text())
+    receipt["components"]["probe"]["license"] = value
+    path.write_text(json.dumps(receipt))
+    with pytest.raises(BuildError, match="许可证"):
+        validate_replacement(out, "probe")
 
 
 def test_release_replacement_and_recovery(source, tmp_path, monkeypatch):

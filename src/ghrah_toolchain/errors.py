@@ -6,13 +6,19 @@
 
 from __future__ import annotations
 
+from mei.errors import BuildError as BuildError
+from mei.errors import MeiError as ToolchainError
+from mei.errors import SourceError as RuntimeRefError
 
-class ToolchainError(Exception):
-    """工具链基础错误。"""
-
-
-class RuntimeRefError(ToolchainError):
-    """版本引用解析/切换失败（候选无效、门禁拒绝或同步失败）。"""
+__all__ = [
+    "BuildError",
+    "ToolchainError",
+    "RuntimeRefError",
+    "LayoutError",
+    "SnapshotError",
+    "MaterializeError",
+    "WinProcError",
+]
 
 
 class LayoutError(ToolchainError):
@@ -21,10 +27,6 @@ class LayoutError(ToolchainError):
 
 class SnapshotError(ToolchainError):
     """数据盘快照拍取/滚动/恢复失败。"""
-
-
-class BuildError(ToolchainError):
-    """发行物构建/验证失败（子进程失败、产物不完整或校验不过）。"""
 
 
 class MaterializeError(ToolchainError):

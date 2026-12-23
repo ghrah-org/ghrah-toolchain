@@ -9,10 +9,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import subprocess
 import sys
 from pathlib import Path
+
+from mei import cli as mei_cli
 
 from ghrah_toolchain import __version__
 from ghrah_toolchain.errors import RuntimeRefError, ToolchainError
@@ -70,6 +71,26 @@ def _cmd_distro_list(args: argparse.Namespace) -> int:
         except RuntimeRefError as exc:
             print(f"  安装不可用: {exc}")
         print(f"  安装代目录: {', '.join(layout.list_generations()) or '无'}")
+    return 0
+
+
+def _cmd_distribution_packages(args: argparse.Namespace) -> int:
+    from ghrah_toolchain.distribution_packages import assemble_release, pack_release
+
+    if args.subcommand == "pack":
+        result = pack_release(
+            Path(args.release),
+            Path(args.out),
+            args.revision,
+            rolling=args.rolling,
+            profile_revision=args.profile_revision,
+        )
+    else:
+        result = assemble_release(Path(args.root), args.profile, Path(args.out))
+    if args.json:
+        _print_result(result)
+    else:
+        print(f"{result['id']}  {len(result['packages'])} 份归档  → {result['out']}")
     return 0
 
 
@@ -138,38 +159,24 @@ def _cmd_runtime_update(args: argparse.Namespace) -> int:
 
 def _cmd_build(args: argparse.Namespace) -> int:
     """从固定提交构建并验证组件或发行版。"""
-    repo_arg = args.repo or os.environ.get("GHRAH_MONOREPO_ROOT")
-    if not repo_arg:
-        raise ToolchainError("构建请用 --repo 指定源码仓库，或设置环境变量 GHRAH_MONOREPO_ROOT")
-    repo = Path(repo_arg).expanduser()
-    if not repo.is_dir():
-        raise ToolchainError(f"源码仓库路径不存在: {repo}")
-    source = RefSource.parse(args.ref)
-    commit = RuntimeRefManager()._resolve_candidate(source, fetch=False, repo=repo)  # noqa: SLF001
-    if args.distribution_manifest is not None:
-        from ghrah_toolchain.distribution_build import build_distribution
-
-        out_dir = Path(args.out).expanduser()
-        cache = (
-            None
-            if args.no_cache
-            else Path(args.cache_dir).expanduser()
-            if args.cache_dir
-            else ghrah_root() / ".cache" / "component-build-v1"
-        )
-        plan = build_distribution(
-            repo, commit, args.distribution_manifest, out_dir, cache_dir=cache
-        )
-        print(f"发行版构建完成: {plan['id']} {plan['version']} → {out_dir / 'runtime-plan.json'}")
-        print(f"增量构建回执: {out_dir / 'build-receipt.json'}")
-        return 0
-    if args.no_cache or args.cache_dir:
-        raise ToolchainError("--no-cache 和 --cache-dir 仅用于发行版构建")
-    from ghrah_toolchain.component_build import build_component
+    if args.distribution_manifest is None:
+        return mei_cli.execute(args)
+    if args.input:
+        raise ToolchainError("--input 仅用于单组件构建")
+    repo, commit = mei_cli.build_source(args)
+    from ghrah_toolchain.distribution_build import build_distribution
 
     out_dir = Path(args.out).expanduser()
-    record = build_component(repo, commit, args.component_manifest, out_dir)
-    print(f"组件构建完成: {record['id']} {record['version']} → {out_dir}")
+    cache = (
+        None
+        if args.no_cache
+        else Path(args.cache_dir).expanduser()
+        if args.cache_dir
+        else ghrah_root() / ".cache" / "component-build-v1"
+    )
+    plan = build_distribution(repo, commit, args.distribution_manifest, out_dir, cache_dir=cache)
+    print(f"发行版构建完成: {plan['id']} {plan['version']} → {out_dir / 'runtime-plan.json'}")
+    print(f"增量构建回执: {out_dir / 'build-receipt.json'}")
     return 0
 
 
@@ -429,52 +436,6 @@ def _cmd_self_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _manifest_scope(args: argparse.Namespace) -> str:
-    for scope in ("component", "service", "distribution"):
-        if getattr(args, f"{scope}_manifest") is not None:
-            return scope
-    raise ToolchainError("请选择组件、服务或发行版清单")
-
-
-def _cmd_manifest(args: argparse.Namespace) -> int:
-    scope = _manifest_scope(args)
-    if scope == "component":
-        from ghrah_toolchain.component import load_component
-
-        path = args.component_manifest.expanduser().resolve()
-        data = load_component(args.component_manifest).metadata()
-    elif scope == "service":
-        from ghrah_toolchain.service import load_service
-
-        path = args.service_manifest.expanduser().resolve()
-        data = load_service(path)
-    elif scope == "distribution":
-        from ghrah_toolchain.distribution import load_distribution
-
-        manifest = load_distribution(args.distribution_manifest)
-        path, data = manifest.path, manifest.metadata()
-    if args.json or args.command == "metadata":
-        print(
-            json.dumps(
-                {
-                    "schema": 1,
-                    "scope": scope,
-                    "data": data,
-                    "diagnostics": [],
-                },
-                ensure_ascii=False,
-            )
-        )
-    else:
-        print(f"配置文件检查通过: {path}")
-        if scope == "distribution":
-            pending = data["unresolved_components"] + data["unresolved_service_definitions"]
-            if pending:
-                print(f"待核对交付物的引用: {', '.join(sorted(set(pending)))}")
-        print("本次仅检查配置，未启动组件或设置组件连接，也未授予 Agent 权限。")
-    return 0
-
-
 def _cmd_doctor(args: argparse.Namespace) -> int:
     """诊断：安装域布局、boot.toml、各发行版 current commit / last_good / 落后。"""
     del args
@@ -545,21 +506,22 @@ def _build_parser() -> argparse.ArgumentParser:
 
     for command in ("check", "metadata"):
         manifest = subparsers.add_parser(command, help="离线检查或查看清单")
-        source = manifest.add_mutually_exclusive_group(required=True)
-        source.add_argument("--component-manifest", type=Path, help="组件清单 Schema 2 或 3")
-        source.add_argument("--service-manifest", type=Path, help="独立服务定义 Schema 1")
+        source = mei_cli.add_manifest_options(manifest)
         source.add_argument("--distribution-manifest", type=Path, help="发行版源清单 Schema 3")
-        manifest.add_argument("--json", action="store_true")
-        manifest.set_defaults(func=_cmd_manifest)
+        manifest.set_defaults(func=mei_cli.execute, mei_action=command)
 
-    from ghrah_toolchain.commands.component import register_component_commands
     from ghrah_toolchain.commands.user import register_user_commands
 
-    register_component_commands(subparsers)
+    component = subparsers.add_parser("component", help="组件开发工具")
+    component_commands = component.add_subparsers(dest="component_command", required=True)
+    mei_cli.register_projects(component_commands)
+    mei_cli.register_package_commands(component_commands)
+    mei_cli.register_protocol(component_commands)
 
     register_user_commands(
         subparsers,
         {
+            "packages": _cmd_distribution_packages,
             "install": _cmd_install,
             "update": _cmd_runtime_update,
             "start": _cmd_boot,
@@ -577,20 +539,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     build = subparsers.add_parser("build", help="从源码构建 Python 和前端安装包")
-    build.add_argument("--repo", help="源码仓库路径（优先于环境变量 GHRAH_MONOREPO_ROOT）")
-    build.add_argument(
-        "--ref",
-        help="要构建的源码版本：latest、branch:<名称>、tag:<名称> 或 commit:<提交编号>；"
-        "默认 latest",
-    )
-    build.add_argument("--out", required=True, help="组件或发行版交付目录")
-    build_source = build.add_mutually_exclusive_group(required=True)
-    build_source.add_argument("--component-manifest", help="所选提交中相对仓根的组件 TOML")
+    build_source = mei_cli.add_build_options(build)
     build_source.add_argument("--distribution-manifest", help="所选提交中相对仓根的发行版 TOML")
     build_cache = build.add_mutually_exclusive_group()
     build_cache.add_argument("--cache-dir", help="发行版的本地组件制品缓存")
     build_cache.add_argument("--no-cache", action="store_true", help="发行版强制全量构建")
-    build.set_defaults(func=_cmd_build)
+    build.set_defaults(func=_cmd_build, mei_action="build")
 
     return parser
 
@@ -602,6 +556,8 @@ def _service_argv(argv: list[str]) -> list[str]:
     if len(command) >= 3 and command[0] == "distro" and command[2] == "service":
         target = command[1]
         whole = target in {
+            "pack",
+            "assemble",
             "install",
             "create",
             "update",
@@ -648,7 +604,7 @@ def main(argv: list[str] | None = None) -> int:
                     {
                         "schema": 1,
                         "scope": (
-                            _manifest_scope(args)
+                            mei_cli.manifest_scope(args)
                             if args.command in {"check", "metadata"}
                             else "toolchain"
                             if args.command == "self"

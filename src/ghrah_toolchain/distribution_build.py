@@ -5,6 +5,7 @@ import json
 import sys
 import tarfile
 import tempfile
+import tomllib
 from contextlib import ExitStack
 from graphlib import TopologicalSorter
 from pathlib import Path
@@ -74,6 +75,21 @@ def _sources(distribution: Distribution, repo: Path, commit: str, stage: Path, s
         else:
             origins[name] = (repo, commit)
     return components, origins
+
+
+def _component_groups(source: Path, components: dict) -> list[str]:
+    """从发行方自己的锁中选入已声明的组件运行依赖组。"""
+    project = source / "pyproject.toml"
+    if not project.is_file():
+        return []
+    with project.open("rb") as file:
+        groups = tomllib.load(file).get("dependency-groups", {})
+    options = []
+    for name in sorted(components):
+        group = f"component-{name}"
+        if group in groups:
+            options.extend(("--group", group))
+    return options
 
 
 def build_distribution(
@@ -177,6 +193,7 @@ def build_distribution(
             digests[name] = _sha256_file(directory / "manifest.json")
             receipts[name] = {
                 "action": action,
+                **({"license": record["license"]} if "license" in record else {}),
                 "reason": reason,
                 "fingerprint": key,
                 "requested_commit": sha,
@@ -204,6 +221,7 @@ def build_distribution(
                     "--python",
                     python,
                     "--no-dev",
+                    *_component_groups(source, components),
                     "--no-emit-workspace",
                     "--no-hashes",
                     "--no-header",

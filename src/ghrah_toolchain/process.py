@@ -4,47 +4,10 @@
 
 """构建与安装共用的外部命令执行和本地端口探测。"""
 
-import os
 import socket
-import subprocess
-from pathlib import Path
 
-from ghrah_toolchain.errors import BuildError, ToolchainError
-
-
-def pnpm_command() -> list[str]:
-    """跨平台 pnpm 调用形态（Windows 的 .cmd 无法被 create_process 直接 exec）。"""
-    return ["cmd", "/c", "pnpm"] if os.name == "nt" else ["pnpm"]
-
-
-def run_command(
-    cmd: list[str],
-    *,
-    cwd: Path | None = None,
-    check: bool = True,
-    error: type[ToolchainError] = BuildError,
-    env: dict[str, str] | None = None,
-) -> subprocess.CompletedProcess[str]:
-    cp = subprocess.run(
-        [str(c) for c in cmd],
-        cwd=str(cwd) if cwd is not None else None,
-        env=env,
-        capture_output=True,
-        text=True,
-        # 子进程（pnpm/uv）输出 UTF-8；中文 Windows 缺省 GBK 解码会崩读线程
-        # （stderr 变 None → 报错信息丢失），显式钉 UTF-8 + 容错替换。
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    if check and cp.returncode != 0:
-        # 两路都收：pnpm 把脚本回显（$ vue-tsc ...）放 stderr、真正报错放 stdout，
-        # 只用 stderr 会把最关键的诊断信息吞掉。
-        detail = "\n".join(
-            part for part in (cp.stderr.strip()[-2000:], cp.stdout.strip()[-2000:]) if part
-        )
-        raise error(f"命令失败({cp.returncode}): {' '.join(str(c) for c in cmd)}\n{detail}")
-    return cp
+from mei.process import pnpm_command as pnpm_command
+from mei.process import run_command as run_command
 
 
 def port_in_use(host: str, port: int) -> bool:

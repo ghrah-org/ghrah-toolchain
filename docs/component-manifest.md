@@ -1,25 +1,53 @@
 # 组件清单与构建
 
-组件清单描述一份交付物的构建任务和制品。新文件声明 `kind = "component"`、`schema = 3` 和 SemVer 版本。用作服务定义的 TOML 以 `kind = "assets"`、`format = "ghrah-service"` 交付，可单独离线校验。 [组件 Schema 3](../src/ghrah_toolchain/schemas/component-v3.json) · [服务 Schema 1](../src/ghrah_toolchain/schemas/service-v1.json)
+组件清单描述一份交付物的构建任务和制品。新文件声明 `kind = "component"`、`schema = 3` 和 SemVer 版本。用作服务定义的 TOML 以 `kind = "assets"`、`format = "ghrah-service"` 交付，可单独离线校验。 字段定义位于 mei 包的 `schemas/component-v3.json` 和 `schemas/service-v1.json`。
+
+## 与 mei 的关系
+
+开发时将 `mei` 与 `ghrah-toolchain` 两仓并列放置，在工具链仓执行 `uv sync --locked`。当前使用相邻的 `../mei` 作为可编辑依赖。离线分发时需同时提供与工具链匹配的 mei wheel 和锁定的第三方依赖。不要从宿主 PATH 猜测同名程序的位置。
+
+| 保留的入口 | 独立命令 |
+| --- | --- |
+| `ghrah component new`、`ghrah component init` | `mei new`、`mei init`，参数相同 |
+| `ghrah check`、`ghrah metadata` 配合 `--component-manifest` 或 `--service-manifest` | `mei check`、`mei metadata`，参数相同 |
+| `ghrah build --component-manifest` | `mei build --component-manifest` |
+| `ghrah component protocol` | `mei protocol` |
+| `ghrah component pack`、`inspect`、`verify` | `mei pack`、`mei inspect`、`mei verify`，参数相同 |
+
+打包以 Schema 3 交付目录为输入，当前仅支持普通文件。用 `--package-manifest package.toml` 显式添加修订号、安装关系和维护脚本。`verify --sha256` 可核对独立取得的归档摘要。三个包命令都不执行脚本，不改变实例。
+
+工具链在当前进程复用 mei 的命令解析与执行逻辑，保留 `ghrah` 的输出偏好。发行版构建仍由工具链组织。若发行项目的 `pyproject.toml` 声明了 `component-<组件 ID>` 依赖组，仅选入该组件的发行版才会从本项目的 `uv.lock` 导出这组运行依赖。例如 `component-mei` 用于选装 mei。发行项目负责更新对应的锁，目标安装按锁定清单安装并检查兼容性。
 
 ```sh
 ghrah check --component-manifest ./component.toml --json
 ghrah check --service-manifest ./services/gateway.toml
 ghrah metadata --component-manifest ./component.toml
 ghrah build --repo . --ref commit:HEAD --component-manifest component.toml --out ./dist/component
+ghrah component pack ./dist/component --out ./dist/demo.ghpkg
+ghrah component inspect ./dist/demo.ghpkg
+ghrah component verify ./dist/demo.ghpkg
 ```
 
 只读命令检查声明并输出按阶段排列的任务。构建命令从固定 Git 提交归档源码，在临时目录执行声明中的命令。对执行源码构建的信任范围与直接执行该仓的构建脚本相同。构建成功后发布完整目录。已有交付目录须另选落点。
 
+## 组件许可证
+
+根表的 `license` 表示作者对这份组件交付物声明的许可证，取值为一个 [SPDX 许可证表达式](https://packaging.python.org/en/latest/specifications/license-expression/)。例如 `Apache-2.0`、`GPL-3.0-only` 或 `AGPL-3.0-only`。如果接收者可任选一种授权，写 `MIT OR Apache-2.0`。同时适用多项义务时用 `AND`，特定例外用 `WITH`。自定义许可可用 `LicenseRef-Internal` 这样的标识，并应另附相应条款。
+
+Schema 2 和 3 都允许省略该字段，省略表示未声明。工具链不会从仓库、发行版、wheel 或依赖推断授权。空值、未知的标准标识符或不完整的表达式会在读取时被拒绝。添加此字段前，请先升级负责读取清单的工具链，旧版严格校验会拒绝陌生字段。
+
+`ghrah metadata --component-manifest` 输出规范化后的 `license`。`ghrah metadata --distribution-manifest` 的 `data.component_licenses` 只列出已解析且明确声明的组件。构建时，组件的 `manifest.json` 保留该声明，发行版的 `build-receipt.json` 在 `components.<id>.license` 汇总相同值。运行计划沿用交付记录的摘要。声明不代替许可证正文、版权声明、第三方通知和适用的源码提供义务。
+
 ## Schema 3 任务输出
 
-工具链在首次执行任务前汇总工具缺失与版本不符。每个任务获得一个空的独立目录，路径由 `GHRAH_BUILD_OUTPUT` 提供。声明 `task` 的制品从该任务的输出目录收集，即使多个任务共用 `cwd`。uv 构建自动将 wheel 写入此目录，命令和 pnpm 脚本应将产物写入此目录。省略 `task` 的制品从源码仓根收集。
+工具链在首次执行任务前汇总工具缺失与版本不符。每个任务获得一个空的独立目录，路径由 `GHRAH_BUILD_OUTPUT` 提供。Schema 3 的 `command` 任务还可在 `argv` 参数中单独写 `${GHRAH_BUILD_OUTPUT}`，执行时将这一项替换为输出目录的完整路径，不经过 shell，不替换其他变量或字符串片段。声明 `task` 的制品从该任务的输出目录收集，即使多个任务共用 `cwd`。uv 构建自动将 wheel 写入此目录，命令和 pnpm 脚本应将产物写入此目录。省略 `task` 的制品从源码仓根收集。
 
 ```toml
 kind = "component"
 schema = 3
 id = "probe"
 version = "0.1.0"
+license = "Apache-2.0"
 
 [tasks.wheel]
 phase = "build"
@@ -140,11 +168,11 @@ env_inputs = ["PROBE_BUILD_FEATURE"]
 
 ## Schema 2 原型兼容
 
-原型清单仍可用同一入口校验和构建。以下字段和路径规则适用于 Schema 2。 [组件 Schema 2](../src/ghrah_toolchain/schemas/component-v2.json)
+原型清单仍可用同一入口校验和构建。以下字段和路径规则适用于 Schema 2。 字段定义位于 mei 包的 `schemas/component-v2.json`。
 
 | 表 | 字段与路径基准 |
 | --- | --- |
-| 根表 | `schema = 2`、组件 `id`、组件 `version`。 |
+| 根表 | `schema = 2`、组件 `id`、组件 `version` 和可选的 `license`。 |
 | `[tasks.<id>]` | 必填 `phase` 和 `backend`。`cwd` 相对源码仓根，缺省为仓根。`depends_on` 引用同组件的任务。`tools` 从工具名映射到版本约束，空字符串表示只要求工具存在。版本探测调用 `--version`。 |
 | `[artifacts.<id>]` | 必填 `kind` 和 `path`，可安装包还需 `format`。`task` 指定生产任务，同时使 `path` 相对该任务的 `cwd`。随源码交付的文件省略 `task`，`path` 相对仓根。路径可用通配符，结果须恰好是一个文件或目录。 |
 | `[providers.<id>]` | 使用 `provider`、`kind`、`entry` 和 `schemes` 描述入口与接口。`bindings` 记录命名绑定，`requires_ready` 记录运行时的服务就绪需求。`config` 引用一个文件型资产。 |
@@ -195,4 +223,4 @@ actions = ["read"]
 
 ## 交付目录
 
-`manifest.json` 记录固定源码提交、组件声明摘要、实际目标与工具版本、制品路径、文件摘要、模式位和服务引用。产物校验支持普通文件、目录以及交付目录内的相对符号链接。校验和测试通过后，工具链原子发布目录。从另一工作目录或移动整个交付目录后仍可用 `ghrah_toolchain.component_build.verify_component_artifacts` 验证其中的文件。
+`manifest.json` 记录固定源码提交、组件声明摘要、实际目标与工具版本、制品路径、文件摘要、模式位和服务引用。产物校验支持普通文件、目录以及交付目录内的相对符号链接。校验和测试通过后，工具链原子发布目录。从另一工作目录或移动整个交付目录后仍可用 `mei.component_build.verify_component_artifacts` 验证其中的文件。

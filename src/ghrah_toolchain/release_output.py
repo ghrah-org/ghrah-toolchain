@@ -62,13 +62,20 @@ def _owned_release(path: Path, distribution_id: str | None = None) -> None:
                 raise ValueError(f"组件 {name} 须为普通目录")
             component = plan["components"][name]
             manifest_hash = _sha256_file(child / "manifest.json")
+            entry = receipt["components"][name]
             if (
                 component["manifest"] != f"components/{name}/manifest.json"
                 or component["sha256"] != manifest_hash
-                or receipt["components"][name]["manifest_sha256"] != manifest_hash
-                or verify_component_artifacts(child)["id"] != name
+                or entry["manifest_sha256"] != manifest_hash
             ):
                 raise ValueError(f"组件 {name} 的交付记录不一致")
+            delivery = verify_component_artifacts(child)
+            if (
+                delivery["id"] != name
+                or ("license" in delivery) != ("license" in entry)
+                or delivery.get("license") != entry.get("license")
+            ):
+                raise ValueError(f"组件 {name} 的标识或许可证与构建回执不一致")
     except (
         OSError,
         KeyError,

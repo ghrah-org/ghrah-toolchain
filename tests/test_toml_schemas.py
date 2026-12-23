@@ -5,6 +5,7 @@ from importlib.resources import files
 
 import pytest
 from jsonschema import Draft202012Validator
+from mei.cli import main as mei
 
 from ghrah_toolchain.cli import main
 from ghrah_toolchain.component import load_component
@@ -120,7 +121,7 @@ def edition(tmp_path):
 
 def test_packaged_schemas_and_offline_entry_points(edition, capsys, monkeypatch):
     for name in ("component-v3", "service-v1", "distribution-v3"):
-        resource = files("ghrah_toolchain").joinpath("schemas", f"{name}.json")
+        resource = files("mei").joinpath("schemas", f"{name}.json")
         Draft202012Validator.check_schema(json.loads(resource.read_text()))
 
     def no_exec(*_args, **_kwargs):
@@ -137,6 +138,81 @@ def test_packaged_schemas_and_offline_entry_points(edition, capsys, monkeypatch)
         assert metadata["scope"] == kind
         assert metadata["data"]["schema"] == version
     assert metadata["data"]["unresolved_service_definitions"] == []
+    assert metadata["data"]["component_licenses"] == {}
+
+
+def test_metadata_reports_only_declared_component_licenses(edition, capsys):
+    path = edition / "component.toml"
+    path.write_text('license = "mit OR agpl-3.0-only"\n' + COMPONENT)
+    expected = "MIT OR AGPL-3.0-only"
+    assert main(["metadata", "--component-manifest", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["license"] == expected
+    assert main(["metadata", "--distribution-manifest", str(edition / "distribution.toml")]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["component_licenses"] == {"demo": expected}
+
+
+@pytest.mark.parametrize("command", ["check", "metadata"])
+@pytest.mark.parametrize(
+    ("flag", "name", "code"),
+    [
+        ("--component-manifest", "component.toml", 0),
+        ("--service-manifest", "services/catalog.toml", 0),
+        ("--component-manifest", "missing.toml", 3),
+        ("--service-manifest", "component.toml", 3),
+    ],
+)
+def test_mei_and_ghrah_manifest_results_match(edition, capsys, command, flag, name, code):
+    args = [command, flag, str(edition / name), "--json"]
+    assert mei(args) == code
+    expected = capsys.readouterr()
+    assert main(args) == code
+    assert capsys.readouterr() == expected
+    assert bool(json.loads(expected.out)["diagnostics"]) == bool(code)
+
+
+@pytest.mark.parametrize("source", ["distribution", "component", "service"])
+def test_mei_and_ghrah_protocol_sources_match(edition, capsys, source):
+    registry = edition / "registry.json"
+    registry.write_text(
+        json.dumps(
+            {
+                "list_models": {
+                    "description": "查询",
+                    "input": {"type": "object"},
+                    "output": {"type": "array"},
+                }
+            }
+        )
+    )
+    path = edition / ("services/catalog.toml" if source == "service" else f"{source}.toml")
+    args = [
+        "protocol",
+        f"--{source}-manifest",
+        str(path),
+        "--service",
+        "catalog",
+        "--scheme",
+        "directory",
+        "--action",
+        "list_models",
+        "--registry",
+        str(registry),
+    ]
+    assert mei(args) == 0
+    expected = capsys.readouterr()
+    assert "demo.catalog/v1" in expected.out
+    assert main(["component", *args]) == 0
+    assert capsys.readouterr() == expected
+    assert main(["component", *args, "--check", "--out", str(edition / "missing")]) != 0
+    assert not (edition / "missing").exists()
+
+
+@pytest.mark.parametrize("value", ['""', '"unknown-license"', '"GPL-3.0-only OR"', "42"])
+def test_invalid_component_license(edition, value):
+    path = edition / "component.toml"
+    path.write_text(f"license = {value}\n" + COMPONENT)
+    with pytest.raises(ManifestError, match="license"):
+        load_component(path)
 
 
 @pytest.mark.parametrize(

@@ -22,7 +22,7 @@ def test_command_reports_both_streams():
 def test_pnpm_command(platform, argv, monkeypatch):
     from types import SimpleNamespace
 
-    monkeypatch.setattr("ghrah_toolchain.process.os", SimpleNamespace(name=platform))
+    monkeypatch.setattr("mei.process.os", SimpleNamespace(name=platform))
     assert pnpm_command() == argv
 
 

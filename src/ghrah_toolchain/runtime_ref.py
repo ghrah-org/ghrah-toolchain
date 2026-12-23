@@ -10,8 +10,10 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from ghrah_toolchain.build import normalize_commit
-from ghrah_toolchain.errors import BuildError, RuntimeRefError
+from mei.source import RefSource as RefSource
+from mei.source import resolve_commit
+
+from ghrah_toolchain.errors import RuntimeRefError
 from ghrah_toolchain.layout import (
     BootToml,
     DistroLayout,
@@ -63,35 +65,6 @@ def repoint_last_good(distro_root: Path, ver: str) -> None:
 
 
 # ── 数据类型 ─────────────────────────────────────────────────
-
-
-@dataclass
-class RefSource:
-    """签出源：latest、branch:<name>、tag:<name> 或 commit:<sha>。"""
-
-    kind: str  # latest / branch / tag / commit
-    value: str | None
-
-    @classmethod
-    def parse(cls, raw: str | None) -> RefSource:
-        """解析源串；``None`` 视为默认 ``latest``，非法格式 → ``RuntimeRefError``。"""
-        if raw is None:
-            return cls(kind="latest", value=None)
-        text = raw.strip()
-        if text == "latest":
-            return cls(kind="latest", value=None)
-        if ":" in text:
-            kind, _, value = text.partition(":")
-            if kind in ("branch", "tag", "commit") and value:
-                return cls(kind=kind, value=value)
-        raise RuntimeRefError(
-            f"源码版本格式无效: {raw!r}（应为 latest | branch:<n> | tag:<n> | commit:<sha>）"
-        )
-
-    def render(self) -> str:
-        if self.kind == "latest":
-            return "latest"
-        return f"{self.kind}:{self.value}"
 
 
 @dataclass
@@ -155,40 +128,12 @@ class RuntimeRefManager:
 
     def _resolve_candidate(self, source: RefSource, *, fetch: bool, repo: Path) -> str:
         """解析候选 commit 并经 ``rev-parse --verify <x>^{commit}`` 归一化（peel 注解标签）。"""
-        require_git()
         if fetch:
+            require_git()
             cp = self._run(["git", "-C", str(repo), "fetch", "--all"], check=False)
             if cp.returncode != 0:
                 raise RuntimeRefError(f"git fetch 失败，未切换版本: {cp.stderr.strip()}")
-        if source.kind == "latest" and (repo / "HEAD").is_file():
-            # bare 远程缓存的默认分支，不以其他试验分支的日期决定安装目标。
-            sha = "HEAD"
-        elif source.kind == "latest":
-            # 注解标签的 %(objectname) 是 tag 对象，须 peel 成 commit
-            out = self._run(
-                [
-                    "git",
-                    "-C",
-                    str(repo),
-                    "for-each-ref",
-                    "--sort=-committerdate",
-                    "--count=1",
-                    "--format=%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)",
-                ]
-            ).stdout.strip()
-            if not out:
-                raise RuntimeRefError(f"仓库中没有可用于 latest 的分支或标签: {repo}")
-            sha = out.splitlines()[0].strip()
-        else:
-            sha = source.value or ""
-            if source.kind == "branch":
-                sha = f"refs/heads/{sha}"
-            elif source.kind == "tag":
-                sha = f"refs/tags/{sha}"
-        try:
-            return normalize_commit(repo, sha)
-        except BuildError as exc:
-            raise RuntimeRefError(str(exc)) from exc
+        return resolve_commit(repo, source)
 
     def _current_entry(self, distro: str) -> BootEntry | None:
         layout = DistroLayout(resolve_distro_root(distro, self._root))

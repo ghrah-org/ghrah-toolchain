@@ -112,6 +112,24 @@ def _config(parser, *, scope, handler):
 def register_user_commands(subparsers, handlers):
     distro = subparsers.add_parser("distro", help="已安装实例：安装、更新、启停、配置、状态和日志")
     grouped = distro.add_subparsers(dest="subcommand", required=True)
+    pack = grouped.add_parser("pack", help="从已构建的发行版生成组件包和组合包")
+    pack.add_argument("--release", required=True)
+    pack.add_argument("--revision", type=int, default=1, help="本批次的包修订号")
+    pack.add_argument("--profile-revision", type=int, help="仅组合包的修订号，默认同本批次")
+    pack.add_argument(
+        "--rolling",
+        action="append",
+        default=[],
+        metavar="ID@RANGE",
+        help="允许成员在指定 SemVer 范围滚动，可重复。其余成员保持固定",
+    )
+    assemble = grouped.add_parser("assemble", help="从外部 mei 实例的组合包还原发行版")
+    assemble.add_argument("profile", help="已安装的发行版组合包 ID")
+    assemble.add_argument("--root", required=True, help="mei 离线实例目录")
+    for parser in (pack, assemble):
+        parser.add_argument("--out", required=True)
+        _json(parser)
+        parser.set_defaults(func=handlers["packages"])
     commands = (
         ("install", ["create"], _install, "install", "按指定名称安装实例，完成后不自动启动"),
         ("update", [], _update, "update", "更新已停止的实例；先检查运行环境并备份已有数据"),

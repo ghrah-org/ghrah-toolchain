@@ -13,10 +13,6 @@
 
 **从源码仓库安装／更新需要系统 Git**，以及构建所需的 uv、pnpm 和 Node。Git 不需要成为所有用户命令的依赖：已安装实例的 start/stop/status/logs 直接使用安装产物。缺少 Git 时源码安装会给出提示，`self doctor` 可查看依赖路径；工具链不自动安装系统 Git。
 
-## 安装 v0.3.0 Linux x86_64 候选
-
-产品和工具链共用 [验收批次 48369066572](https://github.com/ghrah-org/ghrah-monorepo/actions/runs/48369066572)。请从同一次运行取得 `release-toolchain`、`release-summary` 和对应发行包，按汇总中的摘要安装 wheel 及发行版。 [候选的完整安装步骤](https://github.com/ghrah-org/ghrah-toolchain/tree/ci/t2-release#安装已验收的-v030-候选)
-
 ## 从源码安装工具链用于开发
 
 克隆本仓库的默认分支并安装依赖。要构建 v0.3.0 发行版，请确认安装后的 `ghrah build --help` 列出 `--distribution-manifest`。
@@ -63,6 +59,69 @@ ghrah build --repo . --ref commit:HEAD \
 已登记源码输入的组件可跨提交复用。默认缓存位于 `GHRAH_HOME/.cache/component-build-v1`，用 `--cache-dir` 可指定其他目录。用 `--no-cache` 重新执行所有组件构建，适合与增量产物对照。每次发布都生成 `build-receipt.json`，包含逐组件的构建或复用判据、实际制品来源和本次选择的上游摘要。
 
 可以把同一发行版再次构建到原来的 `--out`。工具链按本次输入复用组件缓存，在暂存目录装配完整发行版，校验通过后替换旧交付。输出目录只放构建产物，其他文件请放在目录外。构建或校验出错时保留先前交付。
+
+## 通过外部 mei 装配固定发行版
+
+`ghrah distro pack` 读取已有的完整发布目录，用 mei 将各组件分别封装为 `.ghpkg`，再生成一个以发行版 ID 命名的组合包。组合包的依赖覆盖清单选中的全部组件，载荷保留运行描述、构建回执、可用的 Python 依赖锁和每个组件的归档摘要。仅将发行版中已有提供方的 Python 运行依赖转换为组件包关系。
+
+在构建机上先按上节构建到 `dist/ghrah`。以下示例为一个新批次生成包，输出目录须尚未创建。已有同版本包的修订号发生冲突时，选择一个更高的修订号。示例假设 `ghrah-index` 已在 `unstable` 分支。
+
+```sh
+ghrah distro pack --release dist/ghrah --revision 2 --out dist/packages
+mei index build --out ghrah-index dist/packages/*.ghpkg
+mei index verify --index ghrah-index
+```
+
+在索引仓库中核对改动并将索引和新增归档一起提交。以下步骤只需要已提交的软件源和管理机上的命令。`MEI_HOME` 存管理端配置和缓存，`MEI_ROOT` 存选择的包，`GHRAH_HOME` 存可启动实例。
+
+```sh
+work=$(mktemp -d)
+unset MEI_INDEX
+export MEI_HOME="$work/client" MEI_ROOT="$work/packages" GHRAH_HOME="$work/runtime"
+mei source add local ./ghrah-index
+mei sync
+mei add -s ghrah
+mei add ghrah
+ghrah distro assemble ghrah --root "$MEI_ROOT" --out "$work/release"
+ghrah distro install demo --release "$work/release"
+ghrah distro start demo
+ghrah distro demo service status
+ghrah distro stop demo
+```
+
+`assemble` 只读取已安装的归档。它按组合包逐一核对摘要，复核组件、构建回执和 wheel 集合，校验成功后替换交付目录。额外安装的独立包不会自动进入该发行版。固定成员的归档摘要在 mei 的预览、写入和 Toolchain 装配时都会校验。装配完成后仍须执行实例安装或更新。离线安装要求管理机具备相应的 Python 解释器与 uv 依赖缓存。使用已预热的用户缓存时，在安装前执行 `export UV_CACHE_DIR="$(uv cache dir)" UV_OFFLINE=1`。
+
+对 `examples/ghrah` 的默认数据布局，新的空实例在首次启动时可能显示“外部能力安装目录不可用”。这指向 Core 的可选能力目录。若要启用它，在启动前创建空目录 `mkdir -p "$GHRAH_HOME/demo/data/abilities"`。已随组件交付的能力不依赖该目录。
+
+## 允许指定成员独立升级
+
+默认组合固定所有归档。下面沿用修订 2 的原始交付，仅把组合包修订提高到 3，允许 Agentconf Client 在指定区间滚动。`--rolling` 可重复传入，Kernel 和 Service Manager 仍固定。分别维护固定和滚动通道时，把新组合包放在独立的实验索引中，避免固定用户全量更新时自动切换策略。
+
+```sh
+ghrah distro pack --release dist/ghrah --revision 2 --profile-revision 3 \
+  --rolling 'ghrah-agentconf-client@>=0.3.0-alpha.0,<0.3.1' --out dist/rolling
+mei inspect dist/rolling/ghrah.ghpkg
+mei index build --out ./experimental-index dist/rolling/ghrah.ghpkg
+```
+
+请使用与原组合完全一致的交付目录，确认成员归档未变。后续单独发布新版组件时，按原构建输入和服务定义构建，用 `mei pack` 声明运行依赖，只追加新版成员归档即可。每次发布都需把索引和新增归档一起提交到本地源。示例假设客户端已选用这个源，安装了原始组合包，具名实例为 `demo`。
+
+```sh
+mei sync
+mei update -s ghrah
+mei update ghrah
+mei update -s ghrah-agentconf-client
+mei update ghrah-agentconf-client
+ghrah distro assemble ghrah --root "$MEI_ROOT" --out "$work/candidate"
+ghrah distro update demo --release "$work/candidate" --check
+ghrah distro stop demo
+ghrah distro update demo --release "$work/candidate"
+ghrah distro start demo
+```
+
+装配会复核约束，按实际选择的 wheel 更新服务和模板入口、运行描述中的组件摘要，并把组合包摘要、各成员归档摘要及更换组件的来源写入 `build-receipt.json`。服务定义、启动策略、权限、Python 外部依赖锁保持不变。变更这些内容需要发行方重新生成兼容的组合。版本仍须满足所有保留组件的依赖。
+
+`--check` 比较安装代标识。正式更新才会创建环境并预检。需要退回旧版时，可在停机后对保留的旧交付目录执行 `ghrah distro update demo --release "$work/release"` 再启动。该操作只切换运行实例，mei 安装数据库仍记录新版选择，请保留新旧目录并独立核对数据兼容性。
 
 ## 安装、启动和管理发行版实例
 

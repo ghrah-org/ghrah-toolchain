@@ -7,60 +7,18 @@ import contextlib
 import hashlib
 import logging
 import os
-import re
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+
+from mei.source import RepositorySource as RepositorySource
+from mei.source import require_git as require_git
 
 from ghrah_toolchain.errors import RuntimeRefError
 
 logger = logging.getLogger(__name__)
-
-
-def require_git() -> None:
-    if shutil.which("git") is None:
-        raise RuntimeRefError(
-            "从源码仓构建或更新需要 Git；请安装 Git 并确保 git 在 PATH 中。"
-            "已安装实例的 start/stop/status/logs 不需要 Git。"
-        )
-
-
-@dataclass(frozen=True)
-class RepositorySource:
-    location: str
-    remote: bool
-
-    @classmethod
-    def parse(cls, value: str | Path) -> RepositorySource:
-        """保留远程身份；本地路径规范化，不将 URL 转成当前目录下的 Path。"""
-        text = str(value)
-        if not text or any(ord(char) < 32 for char in text) or text.startswith("-"):
-            raise RuntimeRefError("源码仓位置无效")
-        if "://" in text:
-            try:
-                parts = urlsplit(text)
-                if parts.scheme not in {"https", "http", "ssh", "file"}:
-                    raise ValueError("不支持的 Git URL 协议")
-                if parts.query or parts.fragment or parts.password is not None:
-                    raise ValueError("仓库 URL 不能包含密码、查询参数或片段")
-                if parts.scheme in {"http", "https"} and parts.username is not None:
-                    raise ValueError("HTTPS 认证请通过 Git credential helper 配置，不写入仓库 URL")
-                if parts.scheme != "file" and (not parts.hostname or not parts.path.strip("/")):
-                    raise ValueError("仓库 URL 缺少主机或路径")
-                if parts.scheme == "file" and (
-                    parts.netloc not in {"", "localhost"} or not parts.path.startswith("/")
-                ):
-                    raise ValueError("file URL 必须指向本机绝对路径")
-            except ValueError as exc:
-                raise RuntimeRefError(f"无效仓库 URL: {exc}") from None
-            return cls(text, True)
-        # scp 风格只识别显式 user@host:path，避免把 Windows 盘符误认成主机。
-        if re.fullmatch(r"[^/@:\s]+@[^/:\s]+:.+", text):
-            return cls(text, True)
-        return cls(str(Path(text).expanduser().resolve()), False)
 
 
 def _git(args: list[str]) -> subprocess.CompletedProcess[str]:
