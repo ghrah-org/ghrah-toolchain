@@ -45,7 +45,7 @@ class ComponentCache:
                 or receipt.get("manifest_sha256") != _sha256_file(directory / "manifest.json")
                 or receipt.get("artifacts_sha256") != artifact_digest(directory, record)
                 or record.get("id") != component
-                or record.get("component_schema") != 3
+                or record.get("component_schema") not in (3, 4)
                 or record.get("target") != host_target()
             ):
                 raise BuildError("缓存制品与指纹记录不符")

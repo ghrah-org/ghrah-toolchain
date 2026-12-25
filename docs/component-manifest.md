@@ -1,10 +1,28 @@
 # 组件清单与构建
 
-组件清单描述一份交付物的构建任务和制品。新文件声明 `kind = "component"`、`schema = 3` 和 SemVer 版本。用作服务定义的 TOML 以 `kind = "assets"`、`format = "ghrah-service"` 交付，可单独离线校验。 字段定义位于 mei 包的 `schemas/component-v3.json` 和 `schemas/service-v1.json`。
+> 本文适用于组件清单和发行版 4 的现有入口。系统包快照使用单独的[发行版装配输入契约](package-assembly.md)，不改变旧字段的含义。
+
+组件清单描述一份交付物的构建任务和制品。新文件声明 `kind = "component"`、`schema = 4` 和 SemVer 版本。用作服务定义的 TOML 以 `kind = "assets"`、`format = "ghrah-service"` 交付，可单独离线校验。 字段定义位于 mei 包的 `schemas/component-v4.json` 和 `schemas/service-v2.json`。
+
+## 发行版选用的运行环境
+
+发行版 Schema 4 用下列字段指定引导环境。服务定义声明 `entry.artifact` 和加载器，例如 `entry.loader.id = "python-module"`、`entry.loader.schema = 1`、`entry.loader.options.module = "probe"`。构建后端、服务加载器与系统引导环境独立校验，各有自己的版本。
+
+```toml
+[system]
+runtime.id = "python"
+runtime.schema = 1
+runtime.options.version = "==3.15.*"
+runtime.options.caller_ipc = "threaded"
+```
+
+当前内核和服务管理器通过 Python wheel 引导。旧发行版 3 的 `system.python_version` 和 `system.python_caller_ipc` 分别迁到上述版本范围和可选的调用模式。服务实例和模板仅可为 Python 模块设置 `runtime.id`、`runtime.schema`、`runtime.options.caller_ipc`，模式可选 `threaded` 或 `nonblocking`。工具链将声明编译为运行计划，保留计划原有字段。旧版清单按版本校验，新版拒绝混入旧字段。
 
 ## 与 mei 的关系
 
-开发时将 `mei` 与 `ghrah-toolchain` 两仓并列放置，在工具链仓执行 `uv sync --locked`。当前使用相邻的 `../mei` 作为可编辑依赖。离线分发时需同时提供与工具链匹配的 mei wheel 和锁定的第三方依赖。不要从宿主 PATH 猜测同名程序的位置。
+服务声明由服务管理器维护。工具链通过 mei 复用版本和摘要均已核定的离线规则，`_service_pin.py` 由管理器的 `tools/export_service_contract.py` 生成。新管理器 wheel 内的规则必须完整并与构建期一致。未交付这套规则的旧代沿用原配管理器的校验能力，不能据此认定旧代具备新的启动前校验。构建后端、服务入口、目标解释器分开核对。例如 `node-script` 能通过声明检查，目标没有锁定 Node 解释器时仍拒绝装配。
+
+开发和离线安装均使用 `mei==0.1.0a2` 的 wheel。按 [开发说明](../README.md) 准备本地 wheel 并执行 `uv sync --locked`。Schema 3 发行版通过 `ghrah distro assemble` 从已安装快照生成。
 
 | 保留的入口 | 独立命令 |
 | --- | --- |
@@ -14,7 +32,7 @@
 | `ghrah component protocol` | `mei protocol` |
 | `ghrah component pack`、`inspect`、`verify` | `mei pack`、`mei inspect`、`mei verify`，参数相同 |
 
-打包以 Schema 3 交付目录为输入，当前仅支持普通文件。用 `--package-manifest package.toml` 显式添加修订号、安装关系和维护脚本。`verify --sha256` 可核对独立取得的归档摘要。三个包命令都不执行脚本，不改变实例。
+打包以 Schema 4 或 3 交付目录为输入，当前仅支持普通文件。用 `--package-manifest package.toml` 显式添加修订号、安装关系和维护脚本。`verify --sha256` 可核对独立取得的归档摘要。三个包命令都不执行脚本，不改变实例。
 
 工具链在当前进程复用 mei 的命令解析与执行逻辑，保留 `ghrah` 的输出偏好。发行版构建仍由工具链组织。若发行项目的 `pyproject.toml` 声明了 `component-<组件 ID>` 依赖组，仅选入该组件的发行版才会从本项目的 `uv.lock` 导出这组运行依赖。例如 `component-mei` 用于选装 mei。发行项目负责更新对应的锁，目标安装按锁定清单安装并检查兼容性。
 
@@ -34,25 +52,26 @@ ghrah component verify ./dist/demo.ghpkg
 
 根表的 `license` 表示作者对这份组件交付物声明的许可证，取值为一个 [SPDX 许可证表达式](https://packaging.python.org/en/latest/specifications/license-expression/)。例如 `Apache-2.0`、`GPL-3.0-only` 或 `AGPL-3.0-only`。如果接收者可任选一种授权，写 `MIT OR Apache-2.0`。同时适用多项义务时用 `AND`，特定例外用 `WITH`。自定义许可可用 `LicenseRef-Internal` 这样的标识，并应另附相应条款。
 
-Schema 2 和 3 都允许省略该字段，省略表示未声明。工具链不会从仓库、发行版、wheel 或依赖推断授权。空值、未知的标准标识符或不完整的表达式会在读取时被拒绝。添加此字段前，请先升级负责读取清单的工具链，旧版严格校验会拒绝陌生字段。
+Schema 2、3 和 4 都允许省略该字段，省略表示未声明。工具链不会从仓库、发行版、wheel 或依赖推断授权。空值、未知的标准标识符或不完整的表达式会在读取时被拒绝。添加此字段前，请先升级负责读取清单的工具链，旧版严格校验会拒绝陌生字段。
 
 `ghrah metadata --component-manifest` 输出规范化后的 `license`。`ghrah metadata --distribution-manifest` 的 `data.component_licenses` 只列出已解析且明确声明的组件。构建时，组件的 `manifest.json` 保留该声明，发行版的 `build-receipt.json` 在 `components.<id>.license` 汇总相同值。运行计划沿用交付记录的摘要。声明不代替许可证正文、版权声明、第三方通知和适用的源码提供义务。
 
-## Schema 3 任务输出
+## Schema 4 任务输出
 
-工具链在首次执行任务前汇总工具缺失与版本不符。每个任务获得一个空的独立目录，路径由 `GHRAH_BUILD_OUTPUT` 提供。Schema 3 的 `command` 任务还可在 `argv` 参数中单独写 `${GHRAH_BUILD_OUTPUT}`，执行时将这一项替换为输出目录的完整路径，不经过 shell，不替换其他变量或字符串片段。声明 `task` 的制品从该任务的输出目录收集，即使多个任务共用 `cwd`。uv 构建自动将 wheel 写入此目录，命令和 pnpm 脚本应将产物写入此目录。省略 `task` 的制品从源码仓根收集。
+工具链在首次执行任务前汇总工具缺失与版本不符。每个任务获得一个空的独立目录，路径由 `GHRAH_BUILD_OUTPUT` 提供。Schema 4 的 `command` 任务还可在 `backend.options.argv` 参数中单独写 `${GHRAH_BUILD_OUTPUT}`，执行时将这一项替换为输出目录的完整路径，不经过 shell，不替换其他变量或字符串片段。声明 `task` 的制品从该任务的输出目录收集，即使多个任务共用 `cwd`。uv 构建自动将 wheel 写入此目录，命令和 pnpm 脚本应将产物写入此目录。省略 `task` 的制品从源码仓根收集。
 
 ```toml
 kind = "component"
-schema = 3
+schema = 4
 id = "probe"
 version = "0.1.0"
 license = "Apache-2.0"
 
 [tasks.wheel]
 phase = "build"
-backend = "uv"
-member = "probe"
+backend.id = "uv"
+backend.schema = 1
+backend.options.member = "probe"
 
 [artifacts.wheel]
 kind = "package"
@@ -92,12 +111,15 @@ ghrah component protocol --service-manifest services/demo.toml --scheme item \
 from typing import Annotated, TypedDict
 from pydantic import Field
 
+
 class Result(TypedDict):
     name: str
+
 
 def get(principal: str, /, *, index: Annotated[int, Field(ge=0)]) -> Result:
     """读取指定条目。"""
     return {"name": str(index)}
+
 
 handlers = {"get": {"handler": get, "context": ["principal"]}}
 ```
@@ -158,13 +180,19 @@ actions:
 ```toml
 [build]
 source_inputs = ["probe/src", "probe/pyproject.toml", "pyproject.toml", "uv.lock"]
-uv_constraints = "build/uv-build-constraints.txt"
 env_inputs = ["PROBE_BUILD_FEATURE"]
+
+[tasks.wheel]
+phase = "build"
+backend.id = "uv"
+backend.schema = 1
+backend.options.member = "probe"
+backend.options.constraints = "build/uv-build-constraints.txt"
 ```
 
-源文件、随源码发布的服务 TOML、脚本、工作区配置和共享锁均应纳入选区。uv 组件使用 `uv_constraints` 固定构建后端及其依赖，工具链将约束文件加入选区。除已知构建工具配置外，任务所需的环境变量通过 `env_inputs` 显式转发并计入指纹。该声明面向受信构建脚本。缺少源码选区或 uv 构建约束时，发行版构建执行组件任务。
+源文件、随源码发布的服务 TOML、脚本、工作区配置和共享锁均应纳入选区。每个 uv 构建任务使用 `backend.options.constraints` 固定构建后端及其依赖，工具链将约束文件加入选区。除已知构建工具配置外，任务所需的环境变量通过 `env_inputs` 显式转发并计入指纹。该声明面向受信构建脚本。缺少源码选区或 uv 构建约束时，发行版构建执行组件任务。
 
-发布前按当前解释器核对 wheel 的 Python 版本、ABI 和平台标签，并核验包内元数据和 `RECORD` 摘要。Schema 3 还会从原生二进制读取平台、架构与 Linux 链接属性。Linux 静态库使用包含目标文件的归档，动态制品须能从加载器或直接依赖确认 GNU 或 musl ABI。`node-script` 交付单个 `.mjs` 文件，源项目可以在构建时把多个模块打包到该文件。交付路径须可在 Windows 上表示，同一目录和文件在所有路径中使用一致的大小写。
+发布前按当前解释器核对 wheel 的 Python 版本、ABI 和平台标签，并核验包内元数据和 `RECORD` 摘要。Schema 3 和 4 还会从原生二进制读取平台、架构与 Linux 链接属性。Linux 静态库使用包含目标文件的归档，动态制品须能从加载器或直接依赖确认 GNU 或 musl ABI。`node-script` 交付单个 `.mjs` 文件，源项目可以在构建时把多个模块打包到该文件。交付路径须可在 Windows 上表示，同一目录和文件在所有路径中使用一致的大小写。
 
 ## Schema 2 原型兼容
 

@@ -1,0 +1,14 @@
+{
+  "kind": "distribution-inputs",
+  "schema": 1,
+  "id": "desktop-demo",
+  "services": {},
+  "resources": {
+    "leak": {
+      "package": "ghrah-observer-backend",
+      "export": "wheel",
+      "format": "wheel",
+      "members": []
+    }
+  }
+}

@@ -126,6 +126,9 @@ def register_user_commands(subparsers, handlers):
     assemble = grouped.add_parser("assemble", help="从外部 mei 实例的组合包还原发行版")
     assemble.add_argument("profile", help="已安装的发行版组合包 ID")
     assemble.add_argument("--root", required=True, help="mei 离线实例目录")
+    assemble.add_argument("--layout", help="从包快照装配的 packages.toml")
+    assemble.add_argument("--requirements", help="装配所需的精确 Python 依赖锁")
+    assemble.add_argument("--revision", type=int, help="指定仍保留的安装库修订")
     for parser in (pack, assemble):
         parser.add_argument("--out", required=True)
         _json(parser)

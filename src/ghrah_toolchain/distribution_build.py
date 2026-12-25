@@ -68,8 +68,8 @@ def _sources(distribution: Distribution, repo: Path, commit: str, stage: Path, s
             source_root = _snapshot(source_repo, sha, stage / f"remote-{name}")
             relative = relative_path(ref["manifest"], f"components.{name}.manifest")
             component = load_component(source_root / relative, root=source_root)
-            if component.data["schema"] != 3 or component.data["id"] != name:
-                raise BuildError(f"components.{name}.manifest: 必须声明同名组件 Schema 3")
+            if component.data["schema"] not in (3, 4) or component.data["id"] != name:
+                raise BuildError(f"components.{name}.manifest: 必须声明同名组件 Schema 3 或 4")
             components[name] = component
             origins[name] = (source_repo, sha)
         else:
@@ -142,9 +142,6 @@ def build_distribution(
             key = None
             reason = "unscoped-source"
             build = component.data.get("build", {})
-            uses_uv = any(
-                task["backend"] == "uv" for task in component.data.get("tasks", {}).values()
-            )
             if build.get("source_inputs"):
                 scratch = stage / "build" / name
                 scratch.mkdir(parents=True)
@@ -152,7 +149,7 @@ def build_distribution(
                 scoped, source_digest = scope_snapshot(component, scratch / "source")
                 environment = build_environment(scoped)
                 prepared = prepare_tasks(scoped, environment=environment)
-                if uses_uv and not build.get("uv_constraints"):
+                if not scoped.cacheable:
                     reason = "unlocked-uv-build-dependencies"
                 else:
                     key = build_fingerprint(

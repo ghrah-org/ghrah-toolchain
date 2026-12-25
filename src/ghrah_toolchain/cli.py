@@ -86,7 +86,14 @@ def _cmd_distribution_packages(args: argparse.Namespace) -> int:
             profile_revision=args.profile_revision,
         )
     else:
-        result = assemble_release(Path(args.root), args.profile, Path(args.out))
+        result = assemble_release(
+            Path(args.root),
+            args.profile,
+            Path(args.out),
+            layout=Path(args.layout) if args.layout else None,
+            requirements=Path(args.requirements) if args.requirements else None,
+            revision=args.revision,
+        )
     if args.json:
         _print_result(result)
     else:
@@ -507,7 +514,9 @@ def _build_parser() -> argparse.ArgumentParser:
     for command in ("check", "metadata"):
         manifest = subparsers.add_parser(command, help="离线检查或查看清单")
         source = mei_cli.add_manifest_options(manifest)
-        source.add_argument("--distribution-manifest", type=Path, help="发行版源清单 Schema 3")
+        source.add_argument(
+            "--distribution-manifest", type=Path, help="发行版源清单 Schema 4（兼容 3）"
+        )
         manifest.set_defaults(func=mei_cli.execute, mei_action=command)
 
     from ghrah_toolchain.commands.user import register_user_commands
@@ -587,6 +596,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
     try:
+        if args.command in {"check", "metadata", "build", "component"}:
+            from ghrah_toolchain.service import verify_contract
+
+            verify_contract()
         # 显式 config 命令不依赖已有偏好，错误配置仍能逐键修正。
         if getattr(args, "config_action", None) is None:
             from ghrah_toolchain.user_config import config_view

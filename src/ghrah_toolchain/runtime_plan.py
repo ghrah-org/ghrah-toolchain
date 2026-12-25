@@ -18,6 +18,7 @@ from ghrah_toolchain.errors import BuildError
 from ghrah_toolchain.init_artifact import MANAGER, MANAGER_MODULE, validate_manager
 from ghrah_toolchain.manifest import _load
 from ghrah_toolchain.native_artifact import host_target
+from ghrah_toolchain.service import resolve_entry, verify_contract, verify_manager_contract
 
 
 def _artifact(distribution: Distribution, component: str, artifact: str) -> Path:
@@ -60,7 +61,7 @@ def _service_plan(distribution: Distribution, key: str, root: Path) -> dict:
     choice = distribution.instances[key]
     definition = distribution.definitions[key]
     label = f"{distribution.path}:services.{key}"
-    entry = dict(definition["entry"])
+    entry = resolve_entry(definition)
     component = choice["component"]
     entry_file = _artifact(distribution, component, entry.pop("artifact"))
     if entry["type"] == "python-module":
@@ -126,11 +127,7 @@ def _service_plan(distribution: Distribution, key: str, root: Path) -> dict:
         "configuration": configuration,
         "projections": sorted(projections, key=lambda item: item["to"]),
         **{field: definition[field] for field in ("lifecycle", "restart") if field in definition},
-        **(
-            {"python_caller_ipc": choice["python_caller_ipc"]}
-            if "python_caller_ipc" in choice
-            else {}
-        ),
+        **distribution.runtime_options(key),
     }
 
 
@@ -181,11 +178,17 @@ def _startup_budget(services: dict) -> int:
 
 
 def assemble_runtime_plan(
-    distribution: Distribution, root: Path, commit: str, digests: dict[str, str]
+    distribution: Distribution,
+    root: Path,
+    commit: str,
+    digests: dict[str, str],
+    *,
+    packages: dict | None = None,
 ) -> dict:
     """核对目标可用能力并输出只包含代内路径的运行描述。"""
+    verify_contract()
     data = distribution.data
-    system = dict(data["system"])
+    system = distribution.system_plan()
     if names := system.get("names"):
         actions = distribution.definitions[names]["schemes"]["ns"]["actions"]
         legacy = {"bind", "unbind", "inspect"}
@@ -215,10 +218,18 @@ def assemble_runtime_plan(
             selected_wheels[wheel] = path.relative_to(root).as_posix()
     try:
         system["manager"] = selected_wheels[MANAGER]
-        validate_manager(system["manager"], selected_wheels)
+        validate_manager(system["manager"], selected_wheels, packaged=packages is not None)
     except (KeyError, ValueError) as exc:
         raise BuildError(f"无法选择正式服务管理器引导制品：{exc}") from exc
     _wheel(root / system["manager"], MANAGER_MODULE, bootstrap=MANAGER)
+    verify_manager_contract(
+        root / system["manager"],
+        require_current=(
+            data["schema"] == 4
+            or any(d["schema"] == 2 for d in distribution.definitions.values())
+            or any(r.get("component_schema") == 4 for _, r in distribution.deliveries.values())
+        ),
+    )
     _wheel(root / system["kernel"], "ghrah_kernel", bootstrap="ghrah-kernel")
     services = {key: _service_plan(distribution, key, root) for key in distribution.services}
     templates = {key: _service_plan(distribution, key, root) for key in distribution.templates}
@@ -236,19 +247,25 @@ def assemble_runtime_plan(
         system["startup_timeout_ms"] = _startup_budget(services)
     return {
         "kind": "runtime-plan",
-        "schema": 2,
+        "schema": 3 if packages is not None else 2,
         "id": data["id"],
         "version": data["version"],
         "source_commit": commit,
         "target": host_target(),
         "system": system,
-        "components": {
-            name: {
-                "manifest": (directory / "manifest.json").relative_to(root).as_posix(),
-                "sha256": digests[name],
+        **(
+            {"packages": packages}
+            if packages is not None
+            else {
+                "components": {
+                    name: {
+                        "manifest": (directory / "manifest.json").relative_to(root).as_posix(),
+                        "sha256": digests[name],
+                    }
+                    for name, (directory, _) in distribution.deliveries.items()
+                }
             }
-            for name, (directory, _) in distribution.deliveries.items()
-        },
+        ),
         "wheels": selected_wheels,
         "boot": sorted(data["boot"]["enabled"]),
         "services": services,

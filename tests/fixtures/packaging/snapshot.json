@@ -1,0 +1,26 @@
+{
+  "kind": "installed-snapshot",
+  "schema": 1,
+  "root": "desktop",
+  "revision": 1,
+  "target": "linux-x86_64",
+  "requests": [
+    "ghrah-observer"
+  ],
+  "packages": [
+    {
+      "id": "ghrah-observer",
+      "version": "0.3.0-alpha.0",
+      "revision": 2,
+      "target": "linux-x86_64",
+      "sha256": "641192ed6b6bd99f34a76639ab114e2fea7b88f7f2e3299ac96a92da2b41026e"
+    },
+    {
+      "id": "ghrah-observer-backend",
+      "version": "0.1.0-alpha.0",
+      "revision": 3,
+      "target": "linux-x86_64",
+      "sha256": "eca31379102edaa00f78f7307ffdd1a0154dc3099f704603b80387db00ba7f3f"
+    }
+  ]
+}

@@ -10,7 +10,9 @@ from mei.cli import main as mei
 from ghrah_toolchain.cli import main
 from ghrah_toolchain.component import load_component
 from ghrah_toolchain.distribution import load_distribution
+from ghrah_toolchain.errors import BuildError
 from ghrah_toolchain.manifest import ManifestError
+from ghrah_toolchain.runtime_plan import _service_plan
 from ghrah_toolchain.service import load_service
 
 COMPONENT = """
@@ -119,8 +121,82 @@ def edition(tmp_path):
     return tmp_path
 
 
+@pytest.mark.parametrize("loader", ["executable", "node-script"])
+def test_non_python_loader_assembly(edition, loader):
+    program = (
+        'kind="executable"\ntarget="linux-x86_64"\nabi="gnu"'
+        if loader == "executable"
+        else 'kind="assets"\nformat="node-script"'
+    )
+    (edition / "component.toml").write_text(
+        COMPONENT.replace("schema = 3", "schema = 4")
+        + f'\n[artifacts.program]\n{program}\npath="server"\n'
+    )
+    (edition / "services/catalog.toml").write_text(
+        CATALOG.replace("schema = 1", "schema = 2").replace(
+            'type = "python-module", artifact = "kernel", module = "catalog"',
+            f'artifact="program", loader.id="{loader}", loader.schema=1, '
+            'loader.options.args=["run"]',
+        )
+    )
+    dist = load_distribution(edition / "distribution.toml")
+    dist.deliveries["demo"] = (edition, {"artifacts": {"program": {"path": "server"}}})
+    if loader == "node-script":
+        with pytest.raises(BuildError, match="Node"):
+            _service_plan(dist, "catalog", edition)
+    else:
+        service = _service_plan(dist, "catalog", edition)
+        assert service["entry"] == {"type": "executable", "path": "server", "args": ["run"]}
+
+
+def test_versioned_runtime_options(edition):
+    path = edition / "distribution.toml"
+    source = (
+        DISTRIBUTION.replace(
+            "schema = 3",
+            """schema = 4
+system.runtime.id = "python"
+system.runtime.schema = 1
+system.runtime.options.version = "==3.15.*"
+system.runtime.options.caller_ipc = "threaded"
+""",
+        )
+        + """
+runtime.id = "python"
+runtime.schema = 1
+runtime.options.caller_ipc = "nonblocking"
+"""
+    )
+    path.write_text(source)
+    dist = load_distribution(path)
+    assert dist.system_plan()["python_version"] == "==3.15.*"
+    assert dist.system_plan()["python_caller_ipc"] == "threaded"
+    assert "runtime" not in dist.system_plan()
+    assert "python_version" not in dist.data["system"]
+    assert dist.runtime_options("client") == {"python_caller_ipc": "nonblocking"}
+    assert dist.runtime_options("catalog") == {}
+    for invalid in (
+        source + 'python_caller_ipc = "threaded"',
+        source.replace("system.runtime.options.version", "system.python_version"),
+        source.replace("system.runtime.schema = 1", "system.runtime.schema = 1.0"),
+        source.replace("==3.15.*", "bad"),
+        source.replace('"python"', '"other"'),
+        source.replace("schema = 4", "schema = 3"),
+    ):
+        path.write_text(invalid)
+        with pytest.raises(ManifestError):
+            load_distribution(path)
+
+
 def test_packaged_schemas_and_offline_entry_points(edition, capsys, monkeypatch):
-    for name in ("component-v3", "service-v1", "distribution-v3"):
+    for name in (
+        "component-v3",
+        "service-v1",
+        "distribution-v3",
+        "component-v4",
+        "service-v2",
+        "distribution-v4",
+    ):
         resource = files("mei").joinpath("schemas", f"{name}.json")
         Draft202012Validator.check_schema(json.loads(resource.read_text()))
 

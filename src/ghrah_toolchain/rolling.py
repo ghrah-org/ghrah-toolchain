@@ -106,3 +106,34 @@ def _rebind_members(
         (root / file).write_text(
             json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8"
         )
+
+
+def check_package_rollback(candidate: dict, previous: dict) -> None:
+    """只自动回退能证明数据写入程序和数据路径相同的包运行代。"""
+    if candidate.get("schema", 2) == previous.get("schema", 2) == 2:
+        return
+
+    def writers(plan):
+        sources = {p["id"]: p["sha256"] for p in plan["assembly"]["lock"]["members"]}
+        programs = {
+            name: sources[name]
+            for name, record in plan["packages"].items()
+            if any(
+                a["format"] in {"wheel", "executable", "node-script"}
+                for a in record["package"]["artifacts"]
+            )
+        }
+        paths = {
+            name: [p for p in service["projections"] if p["kind"] == "instance-path"]
+            for name, service in (plan["services"] | plan["templates"]).items()
+        }
+        return (
+            plan["id"],
+            plan["assembly"]["requirements_sha256"],
+            programs,
+            paths,
+            plan["assembly"]["inputs"]["services"],
+        )
+
+    if candidate["schema"] != previous["schema"] or writers(candidate) != writers(previous):
+        raise BuildError("数据写入程序、运行依赖或数据路径发生变化，无法证明旧代可读取当前数据")

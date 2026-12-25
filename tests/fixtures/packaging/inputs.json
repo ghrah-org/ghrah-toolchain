@@ -1,0 +1,32 @@
+{
+  "kind": "distribution-inputs",
+  "schema": 1,
+  "id": "desktop-demo",
+  "services": {
+    "dashboard": {
+      "package": "ghrah-observer-backend",
+      "definition": "observer"
+    }
+  },
+  "resources": {
+    "shell": {
+      "package": "ghrah-observer",
+      "export": "shell",
+      "format": "web-assets",
+      "members": [
+        "app.js",
+        "index.html",
+        "style.css",
+        "vue.js"
+      ]
+    },
+    "style": {
+      "package": "ghrah-observer",
+      "export": "style",
+      "format": "web-assets",
+      "members": [
+        "theme.css"
+      ]
+    }
+  }
+}

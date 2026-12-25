@@ -126,3 +126,19 @@ def test_external_snapshots_isolated_between_named_runtime_plans(tmp_path):
         locations.append(snapshots_dir(layout, DistroToml(data_root=str(parent / name))))
     assert locations[0].parent == locations[1].parent == parent / "snapshots"
     assert locations[0] != locations[1]
+
+
+@pytest.mark.parametrize("check", [True, False])
+def test_corrupt_package_rejected_before_candidate_selection(tmp_path, monkeypatch, check):
+    """即使预览或已有同名安装代，也须先拒绝摘要失配的传入制品。"""
+    from ghrah_toolchain import init_generation, package_release
+
+    source = tmp_path / "candidate"
+    source.mkdir()
+    plan = {"schema": 3, "source_commit": "0" * 64, "assembly": {}}
+    monkeypatch.setattr(init_generation, "_plan", lambda path: plan)
+    monkeypatch.setattr(package_release, "verify_release_inputs", lambda root, plan: b"")
+    with pytest.raises(ToolchainError, match="摘要不符"):
+        init_generation.install_release(
+            DistroLayout(tmp_path / "instance"), source, update=True, check=check
+        )

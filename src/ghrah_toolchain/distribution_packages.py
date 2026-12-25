@@ -68,7 +68,7 @@ def _profile(root: Path, work: Path, plan: dict, hashes: dict, rules: dict) -> P
         (assets / "rolling.json").write_text(json.dumps(rules, sort_keys=True))
     manifest = work / "component.toml"
     manifest.write_text(
-        f'kind = "component"\nschema = 3\nid = "{plan["id"]}"\nversion = "{plan["version"]}"\n'
+        f'kind = "component"\nschema = 4\nid = "{plan["id"]}"\nversion = "{plan["version"]}"\n'
         '[artifacts.distribution]\nkind = "assets"\npath = "release"\n'
     )
     delivery = work / "profile"
@@ -97,8 +97,14 @@ def pack_release(
     if revision < 1 or out.exists() or out.is_symlink() or out.resolve().is_relative_to(root):
         raise BuildError("需要正整数修订号和发行版目录之外的新输出目录")
     with lock_release(root, reading=True):
-        _owned_release(root)
         plan = _plan(root)
+        if plan["schema"] == 3:
+            from ghrah_toolchain.package_release import pack_profile
+
+            if rolling:
+                raise BuildError("包运行代只支持精确组合锁，请从新快照重新装配")
+            return pack_profile(root, out, plan, profile_revision)
+        _owned_release(root)
         if not all(isinstance(plan.get(k), str) for k in ("version", "target")):
             raise BuildError("运行描述缺少版本或目标")
         check_identity(plan)
@@ -139,11 +145,27 @@ def pack_release(
     return {"id": profile, "out": str(out), "packages": hashes}
 
 
-def assemble_release(root: Path, profile: str, out: Path) -> dict:
+def assemble_release(
+    root: Path,
+    profile: str,
+    out: Path,
+    *,
+    layout: Path | None = None,
+    requirements: Path | None = None,
+    revision: int | None = None,
+) -> dict:
     """只从安装数据库指向的已验归档重建发行版，不读取源码、软件源和旧构建目录。"""
     root, out = root.expanduser().resolve(), out.expanduser().absolute()
     if out.resolve().is_relative_to(root):
         raise BuildError("发行版输出不能位于安装数据库内")
+    from mei.package_store import exists
+
+    if exists(root) or layout is not None or requirements is not None or revision is not None:
+        from ghrah_toolchain.package_release import assemble_snapshot
+
+        return assemble_snapshot(
+            root, profile, out, layout=layout, requirements=requirements, revision=revision
+        )
     installed = {item["id"]: item for item in status(root)["installed"]}
     if profile not in installed:
         raise BuildError(f"未安装组合包 {profile}")

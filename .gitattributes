@@ -1,0 +1,2 @@
+tests/fixtures/packaging/** -text
+tests/packaging_samples.py text eol=lf

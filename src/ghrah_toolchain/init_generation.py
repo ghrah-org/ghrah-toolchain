@@ -83,11 +83,11 @@ def _plan(root: Path) -> dict:
         if (
             plan["kind"] != "runtime-plan"
             or type(plan["schema"]) is not int
-            or plan["schema"] != 2
+            or plan["schema"] not in (2, 3)
             or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", plan["source_commit"])
             or not re.fullmatch(r"3\.\d+\.\d+", plan["system"]["python"])
         ):
-            raise ValueError("需要正式的 runtime-plan Schema 2，请重新构建发行版")
+            raise ValueError("需要正式的 runtime-plan Schema 2 或 3，请重新构建发行版")
         _python_request(plan["system"])
         startup_timeout = plan["system"].get("startup_timeout_ms", 30_000)
         if type(startup_timeout) is not int or startup_timeout <= 0:
@@ -100,6 +100,14 @@ def _plan(root: Path) -> dict:
 def _wheels(root: Path, plan: dict) -> list[Path]:
     wheels = set()
     try:
+        if plan["schema"] == 3:
+            from mei.package_runtime import verify_packages
+
+            from ghrah_toolchain.package_release import check_requirements
+
+            verify_packages(root, plan)
+            check_requirements((root / PINS).read_bytes(), plan["wheels"])
+            return sorted(_file(root, path) for path in plan["wheels"].values())
         for name, item in plan["components"].items():
             manifest = _file(root, item["manifest"])
             if (
@@ -109,7 +117,7 @@ def _wheels(root: Path, plan: dict) -> list[Path]:
             ):
                 raise ToolchainError(f"{PLAN}: 组件 {name} 的交付记录摘要不一致")
             record = verify_component_artifacts(manifest.parent)
-            if record["id"] != name or record.get("component_schema") != 3:
+            if record["id"] != name or record.get("component_schema") not in (3, 4):
                 raise ToolchainError(f"{PLAN}: 组件 {name} 的交付身份不一致")
             for spec in record["artifacts"].values():
                 if spec["kind"] == "package" and spec.get("format") == "wheel":
@@ -120,12 +128,14 @@ def _wheels(root: Path, plan: dict) -> list[Path]:
             raise ToolchainError(f"{PLAN}: 运行环境的 wheel 集合与组件声明不一致")
         return sorted(selected)
     except (KeyError, TypeError, AttributeError, ValueError, OSError) as exc:
-        raise ToolchainError(f"{PLAN}: 组件交付目录无效: {exc}") from exc
+        raise ToolchainError(f"{PLAN}: 交付目录无效: {exc}") from exc
 
 
 def _init_module(plan: dict) -> str:
     try:
-        validate_manager(plan["system"]["manager"], plan["wheels"])
+        validate_manager(
+            plan["system"]["manager"], plan["wheels"], packaged=plan.get("schema") == 3
+        )
     except (KeyError, TypeError, ValueError) as exc:
         raise ToolchainError(f"{PLAN}: 无法确定服务管理器入口: {exc}") from exc
     return MANAGER_MODULE
@@ -217,7 +227,10 @@ def _configure(layout: DistroLayout) -> None:
 
 def _copy_release(source: Path, stage: Path, requirements: bytes) -> None:
     shutil.copy2(source / PLAN, stage / PLAN, follow_symlinks=False)
-    shutil.copytree(source / "components", stage / "components", symlinks=True)
+    base = "packages" if _plan(stage)["schema"] == 3 else "components"
+    if (source / base).is_symlink() or (source / base).is_junction():
+        raise ToolchainError(f"{base}: 交付目录不能是链接")
+    shutil.copytree(source / base, stage / base, symlinks=True)
     (stage / PINS).write_bytes(requirements)
 
 
@@ -297,6 +310,12 @@ def install_release(
     with ExitStack() as locks:
         locks.enter_context(lock_release(source, reading=True))
         plan = _plan(source)
+        if plan["schema"] == 3:
+            from ghrah_toolchain.package_release import verify_release_inputs
+
+            verify_release_inputs(source, plan)
+            # 预览和复用已有代也必须验收本次传入的制品。
+            _wheels(source, plan)
         plan_hash = _sha256_file(source / PLAN)
         pins = requirements or source / PINS
         if requirements is not None or pins.exists():
@@ -304,6 +323,8 @@ def install_release(
         else:
             pins_content = b""
         pins_hash = hashlib.sha256(pins_content).hexdigest()
+        if plan["schema"] == 3 and pins_hash != plan.get("assembly", {}).get("requirements_sha256"):
+            raise ToolchainError("原生依赖锁与装配记录不符")
         identity = hashlib.sha256((plan_hash + pins_hash).encode()).hexdigest()[:20]
         spec = GenerationSpec(
             f"plan-{identity}", plan["source_commit"], pins_hash, runtime_plan_sha256=plan_hash
@@ -383,7 +404,11 @@ def _rollback_unready(target: BootTarget) -> None:
             return
         try:
             verify_generation_plan(previous, info)
-            _init_module(_plan(previous))
+            from ghrah_toolchain.rolling import check_package_rollback
+
+            previous_plan = _plan(previous)
+            _init_module(previous_plan)
+            check_package_rollback(_plan(target.tree), previous_plan)
             _preflight(previous, layout, target.distro_toml, MANAGER_MODULE)
         except ToolchainError as exc:
             logger.warning("上一安装代不能作为回退目标：%s", exc)

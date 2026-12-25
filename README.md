@@ -15,16 +15,16 @@
 
 ## 从源码安装工具链用于开发
 
-克隆本仓库的默认分支并安装依赖。要构建 v0.3.0 发行版，请确认安装后的 `ghrah build --help` 列出 `--distribution-manifest`。
+本地预览 `0.3.0a1` 使用 `mei==0.1.0a2`。在仓库根运行以下命令，`MEI_REPO` 指向选定的 mei 源码绝对路径。也可以把已核验的同一 wheel 放入 `wheelhouse/`。锁文件记录 wheel 的摘要，普通安装不会重锁。
 
 ```sh
-git clone https://github.com/ghrah-org/ghrah-toolchain
-cd ghrah-toolchain
-uv sync
-uv run ghrah --help
+export SOURCE_DATE_EPOCH=315532800
+uv build --no-sources --wheel --build-constraints "$MEI_REPO/uv-build-constraints.txt" --out-dir wheelhouse "$MEI_REPO"
+uv sync --locked
+uv run --locked ghrah distro assemble --help
 ```
 
-在仓库外使用命令时，可以执行 `uv tool install --editable .` 安装开发版本。以下示例在 Linux 的独立安装域中运行，后续命令沿用同一个环境变量。
+离线交付时一并提供两个 wheel 和导出的锁定依赖。以下示例在 Linux 的独立安装域中运行，后续命令沿用同一个环境变量。
 
 ```sh
 export GHRAH_HOME="$HOME/.ghrah-v03"
@@ -40,9 +40,9 @@ ghrah check --service-manifest ./services/names.toml
 ghrah check --distribution-manifest ./distribution.toml --json
 ```
 
-组件使用 Schema 3，服务使用 Schema 1，发行版使用 Schema 3。发行版的离线校验读取本地组件和随源码交付的服务定义。远端固定提交和构建生成的服务定义会在 `metadata` 中列为待解析引用，实际构建时解析并核验这些引用。
+组件使用 Schema 4，服务使用 Schema 2，发行版使用 Schema 4。旧版 3、1、3 保留独立读取规则。发行版的离线校验读取本地组件和随源码交付的服务定义。远端固定提交和构建生成的服务定义会在 `metadata` 中列为待解析引用，实际构建时解析并核验这些引用。
 
-独立组件可从固定提交构建，支持组件 Schema 2 原型和新版 Schema 3。构建成功后发布带摘要的制品目录。 [组件清单与构建](docs/component-manifest.md)
+独立组件可从固定提交构建，支持组件 Schema 2 原型、3 和 4。构建成功后发布带摘要的制品目录。 [组件清单与构建](docs/component-manifest.md)
 
 ```sh
 ghrah build --repo . --ref commit:HEAD --component-manifest component.toml --out ./dist/component
@@ -60,7 +60,34 @@ ghrah build --repo . --ref commit:HEAD \
 
 可以把同一发行版再次构建到原来的 `--out`。工具链按本次输入复用组件缓存，在暂存目录装配完整发行版，校验通过后替换旧交付。输出目录只放构建产物，其他文件请放在目录外。构建或校验出错时保留先前交付。
 
+## 从已安装的七包生成发行版
+
+Linux x86_64 上，`subject-project` 示例选择 Kernel、服务管理器、Core、Subject、Observer 后端、带主题的 Observer 界面和项目界面。`packages.toml` 指定成员、服务定义 ID、公开资源及其用途。原生 Python 依赖另由 uv 从同一源码版本的锁文件导出。运行时使用已安装的 wheel 和代内资源。
+
+以下命令在运行时仓库根目录执行，假设已安装配套的 mei、ghrah，且 `MEI_ROOT` 指向装有上述七包的独立新格式安装根。离线运行需预先备好 Python 3.15 和 uv 依赖缓存。每次装配使用新的输出目录。
+
+```sh
+work=$(mktemp -d)
+export UV_CACHE_DIR="$(uv cache dir)" UV_OFFLINE=1
+uv export --offline --locked --no-dev --no-emit-workspace --no-hashes --no-header --no-annotate \
+  --package ghrah-service-manager --package ghrah-kernel --package ghrah-observer-backend \
+  --package ghrah-core --package ghrah-subject > "$work/runtime-requirements.txt"
+ghrah distro assemble subject-project --root "$MEI_ROOT" \
+  --layout examples/subject-project-v2/packages.toml \
+  --requirements "$work/runtime-requirements.txt" --out "$work/release"
+ghrah distro install demo --release "$work/release"
+ghrah distro start demo
+ghrah distro status demo --json
+ghrah distro stop demo
+```
+
+可用 `--revision N` 选择安装库仍保留的修订。输出包含 `distribution-lock.json`、`distribution-inputs.json`、装配声明、原生依赖锁、`packages/` 和 `runtime-plan.json`。安装时校验文件与依赖，在切换前执行管理器预检。装配和更新均不自动启动服务。
+
+若要把本次选择交给另一台机器，可执行 `ghrah distro pack --release "$work/release" --profile-revision 1 --out "$work/profile"`。这一命令只生成一份组合包，源中还需保留精确锁定的七份原始归档。装好组合包后执行 `ghrah distro assemble subject-project --root "$MEI_ROOT" --out "$work/restored"`，工具链从组合包读取声明、原生锁及运行输入，并逐项复核当前快照。变更成员时从新快照重新选择，按需提高组合包修订号。新格式暂不接受 `--rolling`。
+
 ## 通过外部 mei 装配固定发行版
+
+本节和下一节适用于仍交付组件清单的旧格式发行版。新格式包与旧 ZIP 使用各自的安装根和索引。
 
 `ghrah distro pack` 读取已有的完整发布目录，用 mei 将各组件分别封装为 `.ghpkg`，再生成一个以发行版 ID 命名的组合包。组合包的依赖覆盖清单选中的全部组件，载荷保留运行描述、构建回执、可用的 Python 依赖锁和每个组件的归档摘要。仅将发行版中已有提供方的 Python 运行依赖转换为组件包关系。
 
@@ -127,7 +154,7 @@ ghrah distro start demo
 
 ### 安装带运行描述的发布目录
 
-包含 `runtime-plan.json` 的新版发布目录可直接安装为具名代。发行版的 Python 组件和依赖锁导出都使用运行 `ghrah build` 的解释器。`system.python_version` 声明构建兼容范围，`system.python` 记录本次构建的完整版本。安装和更新用这个完整版本创建代内虚拟环境。如果 uv 找不到该版本，可先用 `uv python install` 安装对应补丁，或用目标解释器重新构建发行版。
+包含 `runtime-plan.json` 的新版发布目录可直接安装为具名代。发行版的 Python 组件和依赖锁导出都使用运行 `ghrah build` 的解释器。`system.runtime.options.version` 声明构建兼容范围，`system.python` 记录本次构建的完整版本。安装和更新用这个完整版本创建代内虚拟环境。如果 uv 找不到该版本，可先用 `uv python install` 安装对应补丁，或用目标解释器重新构建发行版。
 
 对带 `uv.lock` 的发行版源码，构建会附带 `runtime-requirements.txt`。已有发布目录也可用 `--requirements` 指定外部锁定依赖清单。
 
