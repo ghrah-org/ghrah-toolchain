@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from ghrah_toolchain import snapshot, winproc
+from ghrah_toolchain import kernel_recovery, snapshot, winproc
 from ghrah_toolchain.build import _sha256_file
 from ghrah_toolchain.component import relative_path
 from ghrah_toolchain.component_build import verify_component_artifacts
@@ -47,6 +47,7 @@ from ghrah_toolchain.materialize import (
     generation_fingerprint,
     read_generation,
 )
+from ghrah_toolchain.recovery_data import data_lease
 from ghrah_toolchain.release_output import PINS, PLAN, lock_release
 from ghrah_toolchain.runtime_ref import (
     BootEntry,
@@ -342,6 +343,12 @@ def install_release(
             raise ToolchainError("请先安装该具名实例")
         locks.enter_context(acquire_distro_lock(layout.root))
         manager = RuntimeRefManager(root=layout.root.parent)
+        if not layout.current.exists() and (
+            layout.current.is_symlink()
+            or layout.last_good.exists()
+            or (layout.root / ".session.json").exists()
+        ):
+            raise ToolchainError("current 指向的安装代不存在")
         old = manager.resolve(layout.root.name) if layout.current.exists() else None
         if update and old is None:
             raise ToolchainError("请先安装该具名实例")
@@ -367,6 +374,9 @@ def install_release(
         assert_instance_stopped(layout.root)
         config = DistroToml.load(layout.root)
         data_root = _data_root(layout, config)
+        review = kernel_recovery.begin(locks, layout, data_root, old.path, plan) if old else None
+        if review and (layout.generations / spec.gen_id()).exists():
+            kernel_recovery.verify_installed(layout.generations / spec.gen_id())
         target = _prepare(layout, source, spec, pins_content, config)
         entry = BootEntry(
             layout.root.name,
@@ -381,8 +391,13 @@ def install_release(
                 old_entry=old,
                 new_entry=entry,
                 source=f"commit:{spec.base_commit}",
-                gate="basic",
+                gate="kernel-recovery" if review else "basic",
             )
+            if review:
+                kernel_recovery.confirm(
+                    layout, _data_root(layout, DistroToml.load(layout.root)), target, review
+                )
+                result["recovery"] = review
             if saved is not None:
                 snapshot.roll(layout, config, config.snapshot_keep)
         _configure(layout)
@@ -469,6 +484,8 @@ async def run_init_generation(
     )
     if windows:
         signals += (signal.SIGBREAK,)
+    rollback = True
+    leases = ExitStack()
     previous_handlers = {}
     for signum in signals:
         if windows:
@@ -483,6 +500,11 @@ async def run_init_generation(
         module = _init_module(plan)
         data = _data_root(target.layout, target.distro_toml)
         data.mkdir(parents=True, exist_ok=True)
+        if plan["schema"] in (3, 4):
+            rollback = False
+            leases.enter_context(data_lease(data))
+            kernel_recovery.check_launch(target.layout, target.tree, data)
+            rollback = True
         with tempfile.TemporaryDirectory(prefix="ghrah-ctl-") as control:
             endpoint = (
                 rf"\\.\pipe\ghrah-{uuid.uuid4().hex}"
@@ -563,6 +585,7 @@ async def run_init_generation(
                     ready = True
                     try:
                         _update_last_good(target)
+                        (target.layout.root / ".kernel-recovery.json").unlink(missing_ok=True)
                     except OSError:
                         logger.warning("无法记录成功安装代", exc_info=True)
                     if on_details is not None:
@@ -586,7 +609,7 @@ async def run_init_generation(
     except OSError, ValueError, TimeoutError, ToolchainError:
         if process is not None:
             await _finish(process)
-        if not ready and not stop.is_set():
+        if rollback and not ready and not stop.is_set():
             _rollback_unready(target)
         raise
     finally:
@@ -595,6 +618,7 @@ async def run_init_generation(
         await asyncio.gather(*watchers, return_exceptions=True)
         if process is not None:
             await _finish(process)
+        leases.close()
         for signum in signals:
             if windows:
                 signal.signal(signum, previous_handlers[signum])

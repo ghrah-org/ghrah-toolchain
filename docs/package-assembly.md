@@ -53,6 +53,25 @@ members = []
 
 计划中的 `assembly.uses["system.kernel"]` 记录资源键。安装代保留布局、成员锁及输入，预检会重新核对原生包身份、目标、可执行文件、验收回执、Python SDK 和服务来源。原生组合包保留 `linux-x86_64-gnu` 目标，不能滚动替换成员。计划 4 只接受当前核验规则。旧管理器的受支持摘要只适用于计划 3。
 
-同一隔离实例可用 `ghrah distro stop <实例>` 停净进程，再用 `ghrah distro update <实例> --release <已核验目录>` 显式选择目标代。核对 `current` 和业务数据后再启动。失败时保留诊断，核实数据兼容性和在途效果后显式重选原代。跨实现没有自动回退保证。
-
 在可信的独立安装域中分别安装 `kernel-only` 和 `core-minimal` 候选后，可显式设置 `GHRAH_NATIVE_TEST_HOME` 指向二者的父目录，运行 `uv run --locked pytest -m integration tests/test_native_kernel.py`。测试会调用各代的解释器，只在临时副本中改写输入。
+
+## 跨内核停机重选与数据复核
+
+在 Linux x86_64 GNU 隔离域中，工具链支持用同一实例的数据根双向重选 Python 和 Rust 安装代。当前兼容清单只收录前述六版中使用兼容管理器修订 13、同一业务包和已核验原生制品的固定组合。两侧的归档、依赖、服务和数据路径都须与清单一致。更换程序或增加新数据格式后需要重新验收。旧版工具链没有记录数据根身份，须先在原数据根上用本版工具链正常启停原代一次。
+
+以恢复项目实例为例，先检查服务日志和外部写入结果，停止全部写入者。保留两份已核验的交付目录。将 `release` 指向要恢复的那一份，然后逐步执行以下命令。
+
+```sh
+ghrah distro stop demo
+ghrah distro update demo --release "$release" --json
+ghrah distro start demo
+ghrah distro status demo --json
+```
+
+只在上一步成功后继续。换代返回的 `data.recovery` 记录原代、目标代、读写程序摘要、数据根和数据库检查结果。`--check` 仅比较代号。启动后核对实际内核、服务就绪情况和业务数据，按原请求号回读新写入。更新操作不会修改 mei 安装库的选择。
+
+* 启动前或部分服务启动后失败时，保留故障代、日志与当前数据。跨实现不会自动退回 `last-good`，也不能通过 `start --ref last-good` 绕过检查。确认旧进程全部退出，再用同一流程切回。
+* 工具链核验 SQLite 实际结构、版本、迁移记录和预写日志（WAL）。只接受已核验的格式，不执行升降级。发现未知文件、迁移中断、写入冲突或工具调用效果未知时，先在隔离副本上查清原因，保留原数据和日志。不要修改版本号、清空数据目录或重发效果未知的调用。
+* 切换后首次启动会复核数据根和数据库摘要。跨内核快照只供隔离检查，禁止通过恢复快照覆盖此后的业务写入。
+
+集成测试需要设置 `GHRAH_RECOVERY_BATCH`，其中 `python/releases` 和 `rust/releases` 各含六个可信的交付目录。执行 `uv run --locked pytest -m integration tests/test_kernel_recovery_e2e.py`。测试在临时实例中模拟故障、核对真实进程和项目写入。可用 `GHRAH_RECOVERY_CLI` 指定要验证的独立工具链绝对路径，`GHRAH_RECOVERY_EVIDENCE` 指定回执目录。

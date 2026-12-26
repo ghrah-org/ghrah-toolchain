@@ -221,7 +221,9 @@ def start_instance(
     root = resolve_distro_root(name)
     token = uuid.uuid4().hex
     with _locked(root):
-        from ghrah_toolchain.init_generation import require_formal_generation
+        from ghrah_toolchain.init_generation import _data_root, _plan, require_formal_generation
+        from ghrah_toolchain.kernel_recovery import crosses, pending_review
+        from ghrah_toolchain.recovery_data import data_identity
 
         target = resolve_boot_target(name, version, ref=ref)
         require_formal_generation(target.tree)
@@ -232,12 +234,27 @@ def start_instance(
                 raise ToolchainError(f"[{name}] 恢复启动前须停止正在运行的实例")
             return instance_status(name)
         assert_instance_stopped(root)
+        plan = _plan(target.tree)
         if ref:
             from ghrah_toolchain.runtime_ref import repoint_current
+
+            current = target.layout.current.resolve()
+            if current != target.tree:
+                require_formal_generation(current)
+                if crosses(_plan(current), plan):
+                    raise ToolchainError(
+                        "跨内核恢复须停机后用 ghrah distro update 指定已核验的 --release"
+                    )
 
             if restore_snapshot:
                 restore_boot_snapshot(target, yes=yes)
             repoint_current(root, target.version)
+        identity = {}
+        if plan["schema"] in (3, 4):
+            data = _data_root(target.layout, target.distro_toml)
+            pending_review(target.layout, target.tree, data)
+            data.mkdir(parents=True, exist_ok=True)
+            identity["data_identity"] = data_identity(data)
         logs = root / "logs"
         logs.mkdir(exist_ok=True)
         log_path = logs / f"{token}.log"
@@ -278,6 +295,7 @@ def start_instance(
             root,
             {
                 "schema": 1,
+                **identity,
                 "token": token,
                 "pid": pid,
                 "created": created,

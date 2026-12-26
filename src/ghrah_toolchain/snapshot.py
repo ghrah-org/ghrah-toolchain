@@ -132,6 +132,8 @@ def restore(layout: DistroLayout, distro_toml: DistroToml, snapshot_dir: Path) -
         meta = tomllib.loads(meta_path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as e:
         raise SnapshotError(f"快照 {_META_NAME} 解析失败: {snapshot_dir}: {e}") from e
+    if meta.get("gate_level") == "kernel-recovery":
+        raise SnapshotError("跨内核切换备份只供隔离检查，禁止直接覆盖当前数据")
     old_version = str(meta.get("old_version", ""))
     data_root = resolve_data_root(layout, distro_toml)
     if data_root.exists():
