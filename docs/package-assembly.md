@@ -36,7 +36,7 @@
 
 ## 原生内核候选预检
 
-`package-distribution/1` 生成计划 3，继续从包内键选择 Python 内核。旧组件仍生成计划 2。`package-distribution/2` 只生成计划 4，允许在隔离安装域内核验原生入口。当前管理器会拒绝实际启动此入口。请保留现有实例与默认发行配置。
+`package-distribution/1` 生成计划 3，继续从包内键选择 Python 内核。旧组件仍生成计划 2。`package-distribution/2` 只生成计划 4，允许在隔离安装域内核验原生入口。配套的服务管理器独立包修订 12 支持实际启动 `kernel-only` 空图。旧管理器和其他原生服务图仍限预检。请保留现有实例与默认发行配置。
 
 在原有包成员中加入 `ghrah-kernel-rs`，保留 `ghrah-kernel` 和 `ghrah-service-manager`。将顶层 `schema` 改为 2，使用以下两段替换原内核选择。非空图仍从 `ghrah-kernel` 包选择 `names` 定义。
 
