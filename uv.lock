@@ -31,7 +31,7 @@ wheels = [
 
 [[package]]
 name = "ghrah-toolchain"
-version = "0.3.0a1"
+version = "0.3.0a2"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },
@@ -51,7 +51,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "jsonschema", specifier = ">=4.26" },
-    { name = "mei", path = "wheelhouse/mei-0.1.0a2-py3-none-any.whl" },
+    { name = "mei", path = "wheelhouse/mei-0.1.0a3-py3-none-any.whl" },
     { name = "packaging", specifier = ">=26.3" },
     { name = "psutil", specifier = ">=7.2" },
     { name = "tomlkit", specifier = ">=0.15" },
@@ -102,8 +102,8 @@ wheels = [
 
 [[package]]
 name = "mei"
-version = "0.1.0a2"
-source = { path = "wheelhouse/mei-0.1.0a2-py3-none-any.whl" }
+version = "0.1.0a3"
+source = { path = "wheelhouse/mei-0.1.0a3-py3-none-any.whl" }
 dependencies = [
     { name = "jsonschema" },
     { name = "packaging" },
@@ -112,7 +112,7 @@ dependencies = [
     { name = "referencing" },
 ]
 wheels = [
-    { filename = "mei-0.1.0a2-py3-none-any.whl", hash = "sha256:1c26cd3004dc0bd00390fd0c79fce5dc5068644cf18632905914e9f27f247e55" },
+    { filename = "mei-0.1.0a3-py3-none-any.whl", hash = "sha256:17d00bc4d34ec908a46b1b20b8eb62352495d298484f6c3a9c36d595f9424aa9" },
 ]
 
 [package.metadata]

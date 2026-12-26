@@ -22,7 +22,7 @@ runtime.options.caller_ipc = "threaded"
 
 服务声明由服务管理器维护。工具链通过 mei 复用版本和摘要均已核定的离线规则，`_service_pin.py` 由管理器的 `tools/export_service_contract.py` 生成。新管理器 wheel 内的规则必须完整并与构建期一致。未交付这套规则的旧代沿用原配管理器的校验能力，不能据此认定旧代具备新的启动前校验。构建后端、服务入口、目标解释器分开核对。例如 `node-script` 能通过声明检查，目标没有锁定 Node 解释器时仍拒绝装配。
 
-开发和离线安装均使用 `mei==0.1.0a2` 的 wheel。按 [开发说明](../README.md) 准备本地 wheel 并执行 `uv sync --locked`。Schema 3 发行版通过 `ghrah distro assemble` 从已安装快照生成。
+开发和离线安装均使用 `mei==0.1.0a3` 的 wheel。按 [开发说明](../README.md) 准备本地 wheel 并执行 `uv sync --locked`。Schema 3 发行版通过 `ghrah distro assemble` 从已安装快照生成。
 
 | 保留的入口 | 独立命令 |
 | --- | --- |

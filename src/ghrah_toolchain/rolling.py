@@ -16,6 +16,12 @@ from ghrah_toolchain.runtime_plan import _wheel
 
 def bootstrap(plan: dict) -> set[str]:
     pinned = {"ghrah-kernel", "ghrah-service-manager"}
+    if plan.get("schema") in (3, 4):
+        if plan["schema"] == 4:
+            assembly = plan["assembly"]
+            key = assembly["uses"]["system.kernel"]
+            pinned.add(assembly["inputs"]["resources"][key]["package"])
+        return pinned
     for role in ("kernel", "manager"):
         path = plan["system"].get(role, "")
         pinned.update(name for name in plan["components"] if path.startswith(f"components/{name}/"))
@@ -23,6 +29,8 @@ def bootstrap(plan: dict) -> set[str]:
 
 
 def ranges(values: list[str], plan: dict) -> dict[str, str]:
+    if values and plan.get("schema") in (3, 4):
+        raise BuildError("包运行代只支持精确组合锁，请从新快照重新装配")
     specs = {}
     for value in values:
         name, _, expression = value.partition("@")

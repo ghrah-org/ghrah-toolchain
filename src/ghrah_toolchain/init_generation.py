@@ -83,11 +83,11 @@ def _plan(root: Path) -> dict:
         if (
             plan["kind"] != "runtime-plan"
             or type(plan["schema"]) is not int
-            or plan["schema"] not in (2, 3)
+            or plan["schema"] not in (2, 3, 4)
             or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", plan["source_commit"])
             or not re.fullmatch(r"3\.\d+\.\d+", plan["system"]["python"])
         ):
-            raise ValueError("需要正式的 runtime-plan Schema 2 或 3，请重新构建发行版")
+            raise ValueError("需要正式的 runtime-plan Schema 2、3 或 4，请重新构建发行版")
         _python_request(plan["system"])
         startup_timeout = plan["system"].get("startup_timeout_ms", 30_000)
         if type(startup_timeout) is not int or startup_timeout <= 0:
@@ -100,12 +100,13 @@ def _plan(root: Path) -> dict:
 def _wheels(root: Path, plan: dict) -> list[Path]:
     wheels = set()
     try:
-        if plan["schema"] == 3:
+        if plan["schema"] in (3, 4):
             from mei.package_runtime import verify_packages
 
-            from ghrah_toolchain.package_release import check_requirements
+            from ghrah_toolchain.package_release import check_requirements, verify_runtime_rules
 
             verify_packages(root, plan)
+            verify_runtime_rules(root, plan)
             check_requirements((root / PINS).read_bytes(), plan["wheels"])
             return sorted(_file(root, path) for path in plan["wheels"].values())
         for name, item in plan["components"].items():
@@ -134,7 +135,7 @@ def _wheels(root: Path, plan: dict) -> list[Path]:
 def _init_module(plan: dict) -> str:
     try:
         validate_manager(
-            plan["system"]["manager"], plan["wheels"], packaged=plan.get("schema") == 3
+            plan["system"]["manager"], plan["wheels"], packaged=plan.get("schema") in (3, 4)
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ToolchainError(f"{PLAN}: 无法确定服务管理器入口: {exc}") from exc
@@ -227,7 +228,13 @@ def _configure(layout: DistroLayout) -> None:
 
 def _copy_release(source: Path, stage: Path, requirements: bytes) -> None:
     shutil.copy2(source / PLAN, stage / PLAN, follow_symlinks=False)
-    base = "packages" if _plan(stage)["schema"] == 3 else "components"
+    schema = _plan(stage)["schema"]
+    if schema == 4:
+        from ghrah_toolchain.package_release import INPUTS, LAYOUT, LOCK
+
+        for name in (INPUTS, LAYOUT, LOCK):
+            shutil.copy2(source / name, stage / name, follow_symlinks=False)
+    base = "packages" if schema in (3, 4) else "components"
     if (source / base).is_symlink() or (source / base).is_junction():
         raise ToolchainError(f"{base}: 交付目录不能是链接")
     shutil.copytree(source / base, stage / base, symlinks=True)
@@ -310,7 +317,7 @@ def install_release(
     with ExitStack() as locks:
         locks.enter_context(lock_release(source, reading=True))
         plan = _plan(source)
-        if plan["schema"] == 3:
+        if plan["schema"] in (3, 4):
             from ghrah_toolchain.package_release import verify_release_inputs
 
             verify_release_inputs(source, plan)
@@ -323,7 +330,9 @@ def install_release(
         else:
             pins_content = b""
         pins_hash = hashlib.sha256(pins_content).hexdigest()
-        if plan["schema"] == 3 and pins_hash != plan.get("assembly", {}).get("requirements_sha256"):
+        if plan["schema"] in (3, 4) and pins_hash != plan.get("assembly", {}).get(
+            "requirements_sha256"
+        ):
             raise ToolchainError("原生依赖锁与装配记录不符")
         identity = hashlib.sha256((plan_hash + pins_hash).encode()).hexdigest()[:20]
         spec = GenerationSpec(

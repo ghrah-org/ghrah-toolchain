@@ -98,7 +98,7 @@ def pack_release(
         raise BuildError("需要正整数修订号和发行版目录之外的新输出目录")
     with lock_release(root, reading=True):
         plan = _plan(root)
-        if plan["schema"] == 3:
+        if plan["schema"] in (3, 4):
             from ghrah_toolchain.package_release import pack_profile
 
             if rolling:

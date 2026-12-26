@@ -230,7 +230,12 @@ def assemble_runtime_plan(
             or any(r.get("component_schema") == 4 for _, r in distribution.deliveries.values())
         ),
     )
-    _wheel(root / system["kernel"], "ghrah_kernel", bootstrap="ghrah-kernel")
+    native = distribution.native_kernel
+    if native:
+        if packages is None or "ghrah-kernel" not in selected_wheels:
+            raise BuildError("原生内核只能从包布局选择，且须保留 Python SDK")
+    else:
+        _wheel(root / system["kernel"], "ghrah_kernel", bootstrap="ghrah-kernel")
     services = {key: _service_plan(distribution, key, root) for key in distribution.services}
     templates = {key: _service_plan(distribution, key, root) for key in distribution.templates}
     publications = _observer_plan(distribution, root)
@@ -247,7 +252,7 @@ def assemble_runtime_plan(
         system["startup_timeout_ms"] = _startup_budget(services)
     return {
         "kind": "runtime-plan",
-        "schema": 3 if packages is not None else 2,
+        "schema": 4 if native else 3 if packages is not None else 2,
         "id": data["id"],
         "version": data["version"],
         "source_commit": commit,

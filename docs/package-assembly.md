@@ -26,10 +26,31 @@
 
 ## 验证独立交付
 
-开发和离线安装均使用 `mei==0.1.0a2` 的 wheel。按 [开发说明](../README.md) 准备本地 wheel 并执行 `uv sync --locked`。Schema 3 发行版通过 `ghrah distro assemble` 从已安装快照生成。
+开发和离线安装均使用 `mei==0.1.0a3` 的 wheel。按 [开发说明](../README.md) 准备本地 wheel 并执行 `uv sync --locked`。Schema 3 发行版通过 `ghrah distro assemble` 从已安装快照生成。
 
 ## 安装与恢复边界
 
 `ghrah distro assemble NAME --root ROOT --out RELEASE` 从组合包所在的已安装根复原装配声明、成员锁、运行输入与 Python 锁。`ghrah distro install INSTANCE --release RELEASE` 在实例之外复核候选文件并创建独立安装代。更新和预览也复核传入目录，同名缓存代不能替代复核。
 
 就绪前失败时，仅在可证明写入程序、依赖和数据投影一致的条件下自动选回上一正常代。跨格式保留原代和故障代，需单独验证数据可读后显式选代。安装代切换不会回写 mei 的安装数据库。
+
+## 原生内核候选预检
+
+`package-distribution/1` 生成计划 3，继续从包内键选择 Python 内核。旧组件仍生成计划 2。`package-distribution/2` 只生成计划 4，允许在隔离安装域内核验原生入口。当前管理器会拒绝实际启动此入口。请保留现有实例与默认发行配置。
+
+在原有包成员中加入 `ghrah-kernel-rs`，保留 `ghrah-kernel` 和 `ghrah-service-manager`。将顶层 `schema` 改为 2，使用以下两段替换原内核选择。非空图仍从 `ghrah-kernel` 包选择 `names` 定义。
+
+```toml
+[system.kernel]
+resource = "native-kernel"
+
+[resources.native-kernel]
+package = "ghrah-kernel-rs"
+export = "kernel-host"
+format = "executable"
+members = []
+```
+
+计划中的 `assembly.uses["system.kernel"]` 记录资源键。安装代保留布局、成员锁及输入，预检会重新核对原生包身份、目标、可执行文件、验收回执、Python SDK 和服务来源。原生组合包保留 `linux-x86_64-gnu` 目标，不能滚动替换成员。计划 4 只接受当前核验规则。旧管理器的受支持摘要只适用于计划 3。
+
+在可信的独立安装域中分别安装 `kernel-only` 和 `core-minimal` 候选后，可显式设置 `GHRAH_NATIVE_TEST_HOME` 指向二者的父目录，运行 `uv run --locked pytest -m integration tests/test_native_kernel.py`。测试会调用各代的解释器，只在临时副本中改写输入。

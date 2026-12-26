@@ -30,6 +30,30 @@ LOCK = "distribution-lock.json"
 INPUTS = "distribution-inputs.json"
 
 
+# 仅旧包计划可读取前两批管理器。服务定义契约由 service 单独固定。
+_CURRENT = "31a6e8c6ccc8a16c5284ee9129170fa4c028e7f3341010ca7b882932a8ae6ce4"
+_RUNTIME_RULES = {
+    3: {
+        "00b47fcf197119aa0e404b5e03cfa8597921a98dcf57a1bfcdc91154839feb7a",
+        "be11575f569a9c53c0f8e41ad327078e2b738c2a5763c613316f55a55d3c2992",
+        _CURRENT,
+    },
+    4: {_CURRENT},
+}
+
+
+def verify_runtime_rules(root: Path, plan: dict) -> None:
+    """按运行计划版本核对管理器与本机规则，旧代只能使用已登记的摘要。"""
+    path = "ghrah_service_manager/package_runtime.py"
+    local = Path(package_runtime.__file__).read_text(encoding="utf-8").encode()
+    with ZipFile(root / plan["system"]["manager"]) as archive:
+        if archive.namelist().count(path) != 1:
+            raise BuildError("管理器缺失或重复提供运行代核验规则")
+        source = archive.read(path).replace(b"\r\n", b"\n")
+    if digest(local) != _CURRENT or digest(source) not in _RUNTIME_RULES[plan["schema"]]:
+        raise BuildError("管理器缺失或不匹配运行代核验规则")
+
+
 def check_requirements(raw: bytes, wheels: dict) -> None:
     """只允许固定的原生依赖，拒绝引用外部文件、覆盖引导包或传入安装器选项。"""
     names = set(wheels)
@@ -78,7 +102,7 @@ def _assemble(snapshot, profile, stage, layout, requirements):
             or read_document("distribution-inputs", selected) != json.loads(inputs_raw)
         ):
             raise BuildError("组合包锁或运行输入与当前快照不符")
-    selection = select_inputs(snapshot, lock_raw, inputs_raw)
+    selection = select_inputs(snapshot, lock_raw, inputs_raw, layout=data)
     lock, inputs = json.loads(lock_raw), json.loads(inputs_raw)
     stage.mkdir()
     snapshot.materialize(lock["members"], stage / "packages")
@@ -90,12 +114,7 @@ def _assemble(snapshot, profile, stage, layout, requirements):
     graph, uses = bind_distribution(data, Path(LAYOUT), stage / "packages", catalog)
     plan = assemble_runtime_plan(graph, stage, "", {}, packages=packages)
     check_requirements(pins, plan["wheels"])
-    with ZipFile(stage / plan["system"]["manager"]) as archive:
-        path = "ghrah_service_manager/package_runtime.py"
-        if path not in archive.namelist() or archive.read(path).decode().replace(
-            "\r\n", "\n"
-        ) != Path(package_runtime.__file__).read_text(encoding="utf-8"):
-            raise BuildError("管理器缺失或不匹配运行代核验规则")
+    verify_runtime_rules(stage, plan)
     plan["assembly"] = {
         "root": root,
         "revision": revision,
@@ -172,6 +191,9 @@ def verify_release_inputs(root: Path, plan: dict) -> bytes:
     raw = layout.read_bytes()
     if layout.is_symlink() or digest(raw) != assembly["layout_sha256"]:
         raise BuildError("装配声明摘要不符")
+    layout_data = tomllib.loads(raw.decode())
+    if layout_data.get("schema") != plan["schema"] - 2:
+        raise BuildError("包布局版本与运行计划不一致")
     if incompatibility(assembly["snapshot_target"], execution_target()):
         raise BuildError("安装快照与当前执行目标不符")
     return raw
@@ -182,6 +204,7 @@ def pack_profile(root: Path, out: Path, plan: dict, revision: int) -> dict:
     assembly = plan["assembly"]
     profile = plan["id"]
     package_runtime.verify_packages(root, plan)
+    verify_runtime_rules(root, plan)
     layout = verify_release_inputs(root, plan)
     metadata = tomllib.loads(layout.decode()).get("profile", {})
     if set(metadata) != {"summary", "license", "maintainers"}:
@@ -211,7 +234,7 @@ def pack_profile(root: Path, out: Path, plan: dict, revision: int) -> dict:
     recipe = {
         "kind": "packaging",
         "schema": 3,
-        "targets": [plan["target"]],
+        "targets": [assembly["snapshot_target"] if plan["schema"] == 4 else plan["target"]],
         "packages": {profile: package},
         "stage": [{"from": "recipe/" + name, "to": name} for name, _, _ in files],
     }

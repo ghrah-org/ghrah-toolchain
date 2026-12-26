@@ -3,7 +3,8 @@
 
 from dataclasses import dataclass
 
-from mei.package_contract import check_order, check_path, read_document
+from mei.package_contract import check_order, check_path, digest, read_document
+from mei.package_runtime import NATIVE_PIN, NATIVE_SHA256, kernel_resource
 from mei.package_snapshot import InstalledSnapshot
 
 from ghrah_toolchain.errors import BuildError
@@ -27,7 +28,7 @@ def select_distribution(snapshot: InstalledSnapshot, package: str) -> AssemblySe
 
 
 def select_inputs(
-    snapshot: InstalledSnapshot, lock_raw: bytes, inputs_raw: bytes
+    snapshot: InstalledSnapshot, lock_raw: bytes, inputs_raw: bytes, *, layout: dict | None = None
 ) -> AssemblySelection:
     """只从指定快照中读取锁内成员。组合包本身由外部持有。"""
     verify_contract()
@@ -39,6 +40,11 @@ def select_inputs(
     if lock["id"] in members:
         raise BuildError("组合包不得锁定自身")
     snapshot.check_members(lock["members"])
+    kernel = kernel_resource(layout) if layout is not None else None
+    if kernel and (
+        members.get(NATIVE_PIN["id"]) != NATIVE_PIN or inputs["resources"] != layout["resources"]
+    ):
+        raise BuildError("system.kernel: 原生包或公开资源与锁不符")
     services = {}
     resources = {}
     for field in ("services", "resources"):
@@ -55,6 +61,15 @@ def select_inputs(
             for path in ref["members"]:
                 check_path(path)
             content = snapshot.resource(package, ref["export"], ref["format"])
+            if (key == kernel or package == NATIVE_PIN["id"]) and (
+                members[package] != NATIVE_PIN
+                or ref["export"] != "kernel-host"
+                or ref["format"] != "executable"
+                or ref["members"]
+                or set(content) != {NATIVE_PIN["id"]}
+                or digest(content[NATIVE_PIN["id"]]) != NATIVE_SHA256
+            ):
+                raise BuildError("system.kernel: 公开文件与已验收制品不符")
             missing = set(ref["members"]) - content.keys()
             if missing:
                 raise BuildError(f"{label}: 缺少公开成员 {sorted(missing)}")
