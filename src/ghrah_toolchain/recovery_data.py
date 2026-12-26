@@ -17,7 +17,13 @@ from ghrah_toolchain.build import _sha256_file
 from ghrah_toolchain.errors import ToolchainError
 
 # application_id、user_version、规范排序后的 sqlite_master 摘要，随读写程序一起审定。
+_AGENTCONF = "agentconf.sqlite3"
 _FORMATS = {
+    _AGENTCONF: (
+        0,
+        6,
+        "4adb648cf672644844c34fc801d9884b6af78083fe1089b46d202f86590fe9df",
+    ),
     "service-policy.sqlite3": (
         0,
         1,
@@ -181,6 +187,10 @@ def inspect_data(data: Path, profile: str, *, initialized: bool) -> dict:
         found = stores & files
         if initialized and stores - found:
             raise ToolchainError(f"已运行实例缺少数据库: {sorted(stores - found)}")
+        # 只有该固定组合把 Agentconf 投影到实例根，首次访问时才创建。
+        # 无主库时不接受孤立 WAL，也不能据此放行其他发行版的同名文件。
+        if profile == "subject-abilities" and _AGENTCONF in files:
+            found.add(_AGENTCONF)
         allowed = {p + ext for p in found for ext in ("", "-wal", "-shm")}
         for p in stores:
             name = Path(p).name

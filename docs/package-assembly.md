@@ -74,4 +74,6 @@ ghrah distro status demo --json
 * 工具链核验 SQLite 实际结构、版本、迁移记录和预写日志（WAL）。只接受已核验的格式，不执行升降级。发现未知文件、迁移中断、写入冲突或工具调用效果未知时，先在隔离副本上查清原因，保留原数据和日志。不要修改版本号、清空数据目录或重发效果未知的调用。
 * 切换后首次启动会复核数据根和数据库摘要。跨内核快照只供隔离检查，禁止通过恢复快照覆盖此后的业务写入。
 
+`subject-abilities` 首次访问模型配置后会创建实例内的 `agentconf.sqlite3`。兼容清单仅接纳该组合的 Agentconf 0.4.0、版本 6 和已核验的表结构。其他组合的用户级模型配置仍由用户环境维护。换代时保持同一用户目录，勿把用户级数据库复制到实例根。
+
 集成测试需要设置 `GHRAH_RECOVERY_BATCH`，其中 `python/releases` 和 `rust/releases` 各含六个可信的交付目录。执行 `uv run --locked pytest -m integration tests/test_kernel_recovery_e2e.py`。测试在临时实例中模拟故障、核对真实进程和项目写入。可用 `GHRAH_RECOVERY_CLI` 指定要验证的独立工具链绝对路径，`GHRAH_RECOVERY_EVIDENCE` 指定回执目录。

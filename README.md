@@ -15,7 +15,7 @@
 
 ## 从源码安装工具链用于开发
 
-本地预览 `0.3.0a3` 使用 `mei==0.1.0a3`。在仓库根运行以下命令，`MEI_REPO` 指向选定的 mei 源码绝对路径。也可以把已核验的同一 wheel 放入 `wheelhouse/`。锁文件记录 wheel 的摘要，普通安装不会重锁。
+本地预览 `0.3.0a4` 使用 `mei==0.1.0a3`。在仓库根运行以下命令，`MEI_REPO` 指向选定的 mei 源码绝对路径。也可以把已核验的同一 wheel 放入 `wheelhouse/`。锁文件记录 wheel 的摘要，普通安装不会重锁。
 
 ```sh
 export SOURCE_DATE_EPOCH=315532800

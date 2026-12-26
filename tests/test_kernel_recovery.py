@@ -125,3 +125,11 @@ def test_reconcile_inflight_effects(monkeypatch, state, effect, reject):
         else:
             assert recovery_data._inspect(db, "core.sqlite3")["agent_instance_store"] == 1
         assert db.execute("SELECT * FROM managed_tool_calls").fetchall() == [(state, effect)]
+
+
+@linux
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_optional_model_store_requires_database(tmp_path, suffix):
+    (tmp_path / ("agentconf.sqlite3" + suffix)).touch()
+    with pytest.raises(ToolchainError, match="未核验"):
+        inspect_data(tmp_path, "subject-abilities", initialized=False)

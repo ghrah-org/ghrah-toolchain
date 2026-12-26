@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -17,7 +18,7 @@ from mei.package_runtime import NATIVE_SHA256
 
 from ghrah_toolchain.errors import ToolchainError
 from ghrah_toolchain.kernel_recovery import check_pair
-from ghrah_toolchain.recovery_data import data_lease
+from ghrah_toolchain.recovery_data import data_lease, inspect_data
 
 pytestmark = [
     pytest.mark.integration,
@@ -26,7 +27,11 @@ pytestmark = [
 
 
 def _project(row, method, **body):
-    url = row["addresses"]["observer"] + "/api/subject/project/" + method
+    return _post(row, "subject/project/" + method, **body)
+
+
+def _post(row, method, **body):
+    url = row["addresses"]["observer"] + "/api/" + method
     request = Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
     with urlopen(request, timeout=10) as response:
         return json.load(response)
@@ -282,3 +287,48 @@ def test_reject_changed_reader():
     rs["assembly"]["lock"]["members"][0]["sha256"] = "1" * 64
     with pytest.raises(ToolchainError):
         check_pair(py, rs)
+
+
+def test_instance_model_configuration(tmp_path):
+    """从真实端点配置产生实例库，核对双向回读及仅限该组合的格式约束。"""
+    app = _Instance(tmp_path, "subject-abilities")
+    previous = app.select("python")
+    with app.running("python") as row:
+        _post(
+            row,
+            "agentconf/provider-create",
+            config={
+                "name": "local",
+                "provider_type": "openai",
+                "base_url": "http://127.0.0.1:1/v1",
+            },
+        )
+    name = "agentconf.sqlite3"
+    inode = (app.data / name).stat().st_ino
+    assert inspect_data(app.data, app.name, initialized=True)[name]["user_version"] == 6
+    with pytest.raises(ToolchainError, match="未核验"):
+        inspect_data(app.data, "ghrah", initialized=True)
+    for i, sql in enumerate(("PRAGMA user_version=7", "CREATE TABLE future (id INTEGER)")):
+        copy = tmp_path / f"changed-{i}"
+        shutil.copytree(app.data, copy)
+        with closing(sqlite3.connect(copy / name, autocommit=True)) as db:
+            db.execute(sql)
+        with pytest.raises(ToolchainError, match="迁移版本或结构"):
+            inspect_data(copy, app.name, initialized=True)
+    app.select("rust")
+    with app.running("rust") as row:
+        _post(
+            row,
+            "agentconf/endpoint-create",
+            config={
+                "name": "consumer",
+                "provider_name": "local",
+                "model_name": "local",
+                "api_format": "openai.chat_completions",
+            },
+        )
+    assert app.select("python") == previous
+    with app.running("python") as row:
+        endpoints = _post(row, "agentconf/endpoint-list", provider_name="local")["items"]
+        assert [item["name"] for item in endpoints] == ["consumer"]
+    assert (app.data / name).stat().st_ino == inode
