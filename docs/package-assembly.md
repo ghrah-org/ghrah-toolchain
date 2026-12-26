@@ -34,9 +34,9 @@
 
 就绪前失败时，仅在可证明写入程序、依赖和数据投影一致的条件下自动选回上一正常代。跨格式保留原代和故障代，需单独验证数据可读后显式选代。安装代切换不会回写 mei 的安装数据库。
 
-## 原生内核候选预检
+## 原生内核的装配和隔离启动
 
-`package-distribution/1` 生成计划 3，继续从包内键选择 Python 内核。旧组件仍生成计划 2。`package-distribution/2` 只生成计划 4，允许在隔离安装域内核验原生入口。配套的服务管理器独立包修订 12 支持实际启动 `kernel-only` 空图。旧管理器和其他原生服务图仍限预检。请保留现有实例与默认发行配置。
+`package-distribution/1` 生成计划 3，继续从包内键选择 Python 内核。旧组件仍生成计划 2。`package-distribution/2` 只生成计划 4，允许在隔离安装域内核验原生入口。管理器独立包修订 12 支持 `kernel-only` 空图。修订 14 及带旧 Subject 适配器的兼容包修订 13 还支持 `core-minimal`、`agent-room`、`subject-project`、`subject-abilities` 和 `ghrah`。旧 Subject 组合须选兼容包。请保留现有实例与默认发行配置。
 
 在原有包成员中加入 `ghrah-kernel-rs`，保留 `ghrah-kernel` 和 `ghrah-service-manager`。将顶层 `schema` 改为 2，使用以下两段替换原内核选择。非空图仍从 `ghrah-kernel` 包选择 `names` 定义。
 
@@ -52,5 +52,7 @@ members = []
 ```
 
 计划中的 `assembly.uses["system.kernel"]` 记录资源键。安装代保留布局、成员锁及输入，预检会重新核对原生包身份、目标、可执行文件、验收回执、Python SDK 和服务来源。原生组合包保留 `linux-x86_64-gnu` 目标，不能滚动替换成员。计划 4 只接受当前核验规则。旧管理器的受支持摘要只适用于计划 3。
+
+同一隔离实例可用 `ghrah distro stop <实例>` 停净进程，再用 `ghrah distro update <实例> --release <已核验目录>` 显式选择目标代。核对 `current` 和业务数据后再启动。失败时保留诊断，核实数据兼容性和在途效果后显式重选原代。跨实现没有自动回退保证。
 
 在可信的独立安装域中分别安装 `kernel-only` 和 `core-minimal` 候选后，可显式设置 `GHRAH_NATIVE_TEST_HOME` 指向二者的父目录，运行 `uv run --locked pytest -m integration tests/test_native_kernel.py`。测试会调用各代的解释器，只在临时副本中改写输入。
