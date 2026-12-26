@@ -112,7 +112,7 @@ dependencies = [
     { name = "referencing" },
 ]
 wheels = [
-    { filename = "mei-0.1.0a2-py3-none-any.whl", hash = "sha256:13f368c5621317a0a6bb9a701ca6a588598d64c2578f1fb5f8a982b942ee5762" },
+    { filename = "mei-0.1.0a2-py3-none-any.whl", hash = "sha256:1c26cd3004dc0bd00390fd0c79fce5dc5068644cf18632905914e9f27f247e55" },
 ]
 
 [package.metadata]
