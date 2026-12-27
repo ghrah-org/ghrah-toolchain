@@ -172,3 +172,31 @@ def test_truncated_start_history_is_not_safe_for_recovery(layout):
     (layout.root / ".local-update.json").write_text(json.dumps(corrupt))
     with pytest.raises(ToolchainError, match="损坏"):
         journal.load(layout)
+
+
+def test_data_lease_blocks_second_writer(tmp_path):
+    from ghrah_toolchain.recovery_data import data_lease
+
+    data = tmp_path / "data"
+    data.mkdir()
+    with data_lease(data), pytest.raises(ToolchainError, match="独占"), data_lease(data):
+        pytest.fail("不应允许并发写入")
+    with data_lease(data):
+        assert not list(data.iterdir())
+
+
+def test_windows_checks_installed_path_in_utf16(tmp_path):
+    from zipfile import ZipFile
+
+    from ghrah_toolchain.package_replay import _check_paths
+
+    wheel = tmp_path / "service.whl"
+    with ZipFile(wheel, "w") as archive:
+        archive.writestr("module/" + "𠮷" * 110 + ".py", "pass")
+    with pytest.raises(ToolchainError, match="路径过长"):
+        _check_paths(tmp_path, [wheel])
+
+
+def test_reject_reserved_operation_names(layout):
+    with pytest.raises(ToolchainError, match="操作号"):
+        journal.directory(layout, "com1")

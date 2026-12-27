@@ -15,7 +15,7 @@
 
 ## 从源码安装工具链用于开发
 
-本地预览 `0.3.0a5` 使用 `mei==0.1.0a4`。在仓库根运行以下命令，`MEI_REPO` 指向选定的 mei 源码绝对路径。也可以把已核验的同一 wheel 放入 `wheelhouse/`。锁文件记录 wheel 的摘要，普通安装不会重锁。
+本地预览 `0.3.0a6` 使用 `mei==0.1.0a4`。在仓库根运行以下命令，`MEI_REPO` 指向选定的 mei 源码绝对路径。也可以把已核验的同一 wheel 放入 `wheelhouse/`。锁文件记录 wheel 的摘要，普通安装不会重锁。
 
 ```sh
 export SOURCE_DATE_EPOCH=315532800
@@ -174,7 +174,7 @@ ghrah distro local service status --json
 
 ## 更新已安装实例
 
-Linux 桌面可用 [已有桌面的本地包升级](docs/package-assembly.md#已有桌面的本地包升级) 接管旧实例。准备已核验的发行计划和本地归档，用 `ghrah distro local-update local --plan "$PLAN" --index "$OLD" --index "$NEW" --json` 预览。确认变更后再指定操作号，按停机、切换、启动、确认的顺序执行。失败时可按操作号核对状态并恢复，当前数据和原配置保留在原位置。
+Linux 和 Windows 桌面可用 [已有桌面的本地包升级](docs/package-assembly.md#已有桌面的本地包升级) 接管旧实例。准备已核验的发行计划和本地归档，用 `ghrah distro local-update local --plan "$PLAN" --index "$OLD" --index "$NEW" --json` 预览。确认变更后再指定操作号，按停机、切换、启动、确认的顺序执行。失败时可按操作号核对状态并恢复，当前数据和原配置保留在原位置。
 
 从已有发布目录更新时，`--check` 比较运行描述和依赖清单共同决定的安装代身份。
 

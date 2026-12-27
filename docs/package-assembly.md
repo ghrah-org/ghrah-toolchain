@@ -80,7 +80,7 @@ ghrah distro status demo --json
 
 ## 已有桌面的本地包升级
 
-`ghrah distro local-update` 把已安装的 Linux 主版实例接入本地包更新。适用于带组合包身份、Observer 和完整运行计划的桌面。它不会更新平台宿主、解释器或工具链自身。跨内核布局沿用[跨内核停机重选与数据复核](#跨内核停机重选与数据复核)。
+`ghrah distro local-update` 把已安装的 Linux 或 Windows 主版实例接入本地包更新。适用于带组合包身份、Observer 和完整运行计划的桌面。它不会更新平台宿主、解释器或工具链自身。跨内核布局沿用[跨内核停机重选与数据复核](#跨内核停机重选与数据复核)。
 
 ### 准备和预览
 

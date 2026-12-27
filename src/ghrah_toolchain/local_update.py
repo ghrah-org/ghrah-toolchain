@@ -31,7 +31,7 @@ from ghrah_toolchain.layout import (
     snapshots_dir,
 )
 from ghrah_toolchain.locks import acquire_distro_lock
-from ghrah_toolchain.package_replay import recheck, replay
+from ghrah_toolchain.package_replay import check_windows_paths, recheck, replay
 from ghrah_toolchain.recovery_data import data_identity, data_lease, inspect_data
 from ghrah_toolchain.release_output import PINS, PLAN
 from ghrah_toolchain.rolling import check_package_rollback
@@ -110,6 +110,10 @@ def _stage(layout, raw, indexes, work, operation):
         raise ToolchainError("重放期间实例已改变，请重新预览")
     recovery = "no-change"
     if result["changes"]:
+        if sys.platform == "win32":
+            check_windows_paths(
+                layout.generations / result["candidate"]["generation"], work / "candidate/release"
+            )
         try:
             check_package_rollback(_plan(work / "candidate/release"), _plan(old.path))
             recovery = "verify-data"
@@ -368,12 +372,14 @@ def local_update(
     """未提供操作号只做临时重放。只给操作号则查询，不触发停机或安装。"""
     layout = DistroLayout(resolve_distro_root(name).absolute())
     if (
-        not sys.platform.startswith("linux")
+        sys.platform not in {"linux", "win32"}
         or not layout.root.is_dir()
         or layout.root.is_symlink()
+        or layout.root.is_junction()
+        or layout.generations.is_junction()
         or layout.generations.is_symlink()
     ):
-        raise ToolchainError("本地包更新需要 Linux 上已有的普通实例目录")
+        raise ToolchainError("本地包更新需要 Linux 或 Windows 上已有的普通实例目录")
     if (confirm and recover) or (plan and (confirm or recover)) or (not plan and indexes):
         raise ToolchainError("计划与确认、恢复或查询命令不能混用")
     try:

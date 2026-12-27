@@ -3,6 +3,7 @@
 
 import json
 from pathlib import Path
+from zipfile import ZipFile
 
 from mei.application.offline import apply
 from mei.entity.selection import release as package_version
@@ -165,3 +166,28 @@ def replay(tree: Path, raw: bytes, indexes: list[Path], work: Path) -> dict:
         "changes": changes,
         "changed_archive_bytes": sum(sources.by_hash[k]["size"] for k in added),
     }
+
+
+def _check_paths(tree: Path, wheels: list[Path]) -> None:
+    site = tree / "env/.venv/Lib/site-packages"
+    for wheel in wheels:
+        with ZipFile(wheel) as archive:
+            if any(len(str(site / name).encode("utf-16-le")) >= 520 for name in archive.namelist()):
+                raise ToolchainError("安装代路径过长，请使用短路径或启用 Windows 长路径支持")
+
+
+def check_windows_paths(tree: Path, release: Path) -> None:
+    """在停机前检查 uv 可写入但目标解释器可能读不到的文件名。"""
+    import winreg
+
+    from ghrah_toolchain.init_generation import _plan, _wheels
+
+    with winreg.OpenKey(
+        winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem"
+    ) as key:
+        try:
+            if winreg.QueryValueEx(key, "LongPathsEnabled")[0] == 1:
+                return
+        except FileNotFoundError:
+            pass
+    _check_paths(tree, _wheels(release, _plan(release)))
