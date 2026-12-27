@@ -26,7 +26,7 @@
 
 ## 验证独立交付
 
-开发和离线安装均使用 `mei==0.1.0a3` 的 wheel。按 [开发说明](../README.md) 准备本地 wheel 并执行 `uv sync --locked`。Schema 3 发行版通过 `ghrah distro assemble` 从已安装快照生成。
+开发和离线安装均使用 `mei==0.1.0a4` 的 wheel。按 [开发说明](../README.md) 准备本地 wheel 并执行 `uv sync --locked`。Schema 3 发行版通过 `ghrah distro assemble` 从已安装快照生成。
 
 ## 安装与恢复边界
 
@@ -77,3 +77,64 @@ ghrah distro status demo --json
 `subject-abilities` 首次访问模型配置后会创建实例内的 `agentconf.sqlite3`。兼容清单仅接纳该组合的 Agentconf 0.4.0、版本 6 和已核验的表结构。其他组合的用户级模型配置仍由用户环境维护。换代时保持同一用户目录，勿把用户级数据库复制到实例根。
 
 集成测试需要设置 `GHRAH_RECOVERY_BATCH`，其中 `python/releases` 和 `rust/releases` 各含六个可信的交付目录。执行 `uv run --locked pytest -m integration tests/test_kernel_recovery_e2e.py`。测试在临时实例中模拟故障、核对真实进程和项目写入。可用 `GHRAH_RECOVERY_CLI` 指定要验证的独立工具链绝对路径，`GHRAH_RECOVERY_EVIDENCE` 指定回执目录。
+
+## 已有桌面的本地包升级
+
+`ghrah distro local-update` 把已安装的 Linux 主版实例接入本地包更新。适用于带组合包身份、Observer 和完整运行计划的桌面。它不会更新平台宿主、解释器或工具链自身。跨内核布局沿用[跨内核停机重选与数据复核](#跨内核停机重选与数据复核)。
+
+### 准备和预览
+
+先用独立渠道核对发行端提供的 `runtime-plan.json`。取齐旧版完整归档和新版变化的归档。只有解包后的安装代时，不能反推缺失的原包。工具链只读本地源。显式传入的 `--index` 必须是已核验的目录，可重复传入。省略时使用 mei 已同步的默认源，须确认没有被环境变量 `MEI_INDEX` 覆盖。为 uv 准备本机对应版本的 Python 和锁定的原生依赖，可通过 `UV_FIND_LINKS` 指定本地 wheel 目录。
+
+示例中的 `local` 是已有实例名，`OLD` 和 `NEW` 是目录源，`PLAN` 是已确认的候选运行计划。先检查配置、数据根、停机和回退影响。
+
+```sh
+ghrah distro local-update local --plan "$PLAN" --index "$OLD" --index "$NEW" --json
+```
+
+不提供操作号时只在临时目录分别重建旧版和候选版。两次重放都从空的 mei 安装库开始，使用发行端的逻辑根 ID、执行目标和完整组合锁。工具链核验已安装的制品与业务模块，要求两份重建计划分别与当前代和发行端逐字节相同。计划中的 `source_commit` 是内容指纹。追溯 Git 提交须另查发行来源锁。
+
+* `changes` 按包列出新旧选择，`changed_archive_bytes` 是新增或替换的归档大小之和。已缓存部分无需重新传输。`space_bytes` 给出重放目录、数据快照和上一安装代的字节估算，新环境实际大小取决于本地文件系统与依赖。
+* `rollback=verify-data` 表示启用候选后仍需检查数据库格式。`manual-after-start` 表示写入程序或存储契约发生变化，候选开始运行后可能需要人工处理。预览不执行升级或自动批准维护脚本。
+* 归档不足时非零退出，`--json` 返回 `data.code=MISSING_ARCHIVE` 和所需的包 ID、目标、源及归档摘要。可先执行 `mei sync 源名称 --archive 摘要` 补齐。已撤回包、同号替换、降级、组合锁冲突或未经授权的维护动作都会阻止接管。
+
+### 停机、切换和确认
+
+一次更新始终使用同一操作号，最多 64 个小写英文字母、数字、短横线或下划线，首字符须为字母或数字。首次执行会保存两份独立的包安装库及其回执。运行中的实例先停留在 `before-stop`，使用者可推迟停机。若实例原本已停止，命令会直接尝试切换。
+
+```sh
+ghrah distro local-update local --operation desk-01 --plan "$PLAN" --index "$OLD" --index "$NEW" --json
+```
+
+在 `before-stop` 时先让用户保存文档并退出窗口，再显式停机并重复同一命令。工具链复核源和精确计划，离线装配并预检候选，独占数据根后拍取快照。快照完成后先写入 `before-switch`，再切换 `current` 并记录 `switched`。
+
+```sh
+ghrah distro stop local
+ghrah distro local-update local --operation desk-01 --plan "$PLAN" --index "$OLD" --index "$NEW" --json
+```
+
+只有返回 `switched` 后才启动候选。启动前进入 `validating`。在宿主连接 Observer、核对窗口和业务数据后调用确认。工具链会再次查询该安装代的实际服务状态，收到就绪回执后才更新 `last-good`，并按 `snapshot_keep` 清理旧快照。
+
+```sh
+ghrah distro start local
+ghrah distro status local --json
+# 宿主与业务验收通过后执行
+ghrah distro local-update local --operation desk-01 --confirm --json
+```
+
+`confirmed` 表示确认完成，`unchanged` 表示已是相同内容。重复提交原操作不会再次切换或运行迁移。下一次升级使用新操作号。实例内的 `.local-update.json` 记录最近一次操作，`.local-updates/<操作号>/` 保存重放材料和历史回执。保留目录与旧安装代供恢复和审计。
+
+### 失败和恢复
+
+先单独传操作号查询状态、实际指针和快照位置。不要把最后写入的状态当作指针切换成功的唯一依据。切换后若有服务运行，先保存工作并正常停机，再调用恢复。
+
+```sh
+ghrah distro local-update local --operation desk-01 --json
+ghrah distro stop local
+ghrah distro local-update local --operation desk-01 --recover --json
+```
+
+* 指针仍在旧代时，`--recover` 取消待处理操作并返回 `cancelled`。快照失败后也可保留原操作，排除故障再传入原计划和索引重试。
+* 指针已切换时，恢复操作核对两代身份及真实数据根。若候选已开始启动，还会检查两代写入程序和实际数据库。通过后恢复旧程序，重新启动并检查服务，返回 `restored`。恢复不会用旧快照覆盖当前数据。若中断在 `restoring`，用同一操作号再次请求恢复。
+* 无法确认数据兼容时保留两代、现有数据和快照，返回非零状态。用原操作号查询 `manual` 原因。请在独立副本核实兼容性，排除问题后重试恢复。若决定修复候选并再次验收，应显式用 `ghrah distro start local --version 候选代号`，随后按正常流程核对业务并确认。
+* 操作结束后不能用同一操作号逆转已经确认的结果。操作未结束时，其他安装、换代和 `start --ref last-good` 均不能绕过恢复检查。

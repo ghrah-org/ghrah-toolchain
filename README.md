@@ -15,7 +15,7 @@
 
 ## 从源码安装工具链用于开发
 
-本地预览 `0.3.0a4` 使用 `mei==0.1.0a3`。在仓库根运行以下命令，`MEI_REPO` 指向选定的 mei 源码绝对路径。也可以把已核验的同一 wheel 放入 `wheelhouse/`。锁文件记录 wheel 的摘要，普通安装不会重锁。
+本地预览 `0.3.0a5` 使用 `mei==0.1.0a4`。在仓库根运行以下命令，`MEI_REPO` 指向选定的 mei 源码绝对路径。也可以把已核验的同一 wheel 放入 `wheelhouse/`。锁文件记录 wheel 的摘要，普通安装不会重锁。
 
 ```sh
 export SOURCE_DATE_EPOCH=315532800
@@ -174,6 +174,8 @@ ghrah distro local service status --json
 
 ## 更新已安装实例
 
+Linux 桌面可用 [已有桌面的本地包升级](docs/package-assembly.md#已有桌面的本地包升级) 接管旧实例。准备已核验的发行计划和本地归档，用 `ghrah distro local-update local --plan "$PLAN" --index "$OLD" --index "$NEW" --json` 预览。确认变更后再指定操作号，按停机、切换、启动、确认的顺序执行。失败时可按操作号核对状态并恢复，当前数据和原配置保留在原位置。
+
 从已有发布目录更新时，`--check` 比较运行描述和依赖清单共同决定的安装代身份。
 
 ```sh
@@ -194,7 +196,7 @@ ghrah distro start local
 
 省略 `--release` 时，`update` 先解析候选提交（省略 `--ref` 时用 `HEAD`），按 `examples/ghrah/distribution.toml` 构建发行版交付目录（默认落在 `GHRAH_HOME/.cache/update-build-v1/<实例>/<提交前 7 位>`，`--out` 可覆盖），再走同一条安装流程切换。源码仓依次取 `--repo`、环境变量 `GHRAH_MONOREPO_ROOT`、实例 `distro.toml` 的 `distro.repo.path`／`distro.repo.url`；都没有时，当前目录是 Git 仓就用当前目录，否则在当前目录的一级子目录里找唯一含所选清单的 Git 仓（例如工作区根目录下的 `ghrah-monorepo/`），命中后把该路径写回实例的 `distro.repo.path`，之后在任意目录更新都不再需要参数。`--ref` 接受分支、标签、提交编号和 `HEAD`，`--fetch` 在构建前执行 `git fetch --all`，`--cache-dir`／`--no-cache` 控制组件缓存，`--distribution-manifest` 指定所选提交中相对仓根的清单。实例须先停止；未安装的实例名会直接报错。
 
-实际换代会预检候选代，保存数据快照并切换 `current`。同一内核实现的候选未就绪时，只有通过兼容检查与预检才会自动回退到 `last-good`。若候选已就绪，可在停机后用保留的正式发布目录显式装回。正常换代共享实例数据根上的开机策略。Python 与 Rust 之间须按[停机重选和数据复核](docs/package-assembly.md#跨内核停机重选与数据复核)显式操作。
+上述 `distro update` 换代会预检候选代，保存数据快照并切换 `current`。同一内核实现的候选未就绪时，只有通过兼容检查与预检才会自动回退到 `last-good`。若候选已就绪，可在停机后用保留的正式发布目录显式装回。正常换代共享实例数据根上的开机策略。Python 与 Rust 之间须按[停机重选和数据复核](docs/package-assembly.md#跨内核停机重选与数据复核)显式操作。
 
 ## 配置实例与 CLI
 

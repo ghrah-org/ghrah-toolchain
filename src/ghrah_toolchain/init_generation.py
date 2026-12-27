@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from ghrah_toolchain import kernel_recovery, snapshot, winproc
+from ghrah_toolchain import kernel_recovery, snapshot, update_journal, winproc
 from ghrah_toolchain.build import _sha256_file
 from ghrah_toolchain.component import relative_path
 from ghrah_toolchain.component_build import verify_component_artifacts
@@ -266,6 +266,8 @@ def _prepare(
     spec: GenerationSpec,
     requirements: bytes,
     config: DistroToml,
+    *,
+    offline: bool = False,
 ) -> Path:
     target = layout.generations / spec.gen_id()
     if target.is_symlink():
@@ -287,6 +289,8 @@ def _prepare(
         module = _init_module(plan)
         wheels = _wheels(stage, plan)
         env = dict(os.environ)
+        if offline:
+            env.update(UV_OFFLINE="1", UV_PYTHON_DOWNLOADS="never")
         env.setdefault("UV_CACHE_DIR", str(layout.root / "cache" / "uv"))
         _install_python_env(
             stage / "env" / ".venv",
@@ -300,6 +304,14 @@ def _prepare(
         (stage / FINGERPRINT_NAME).write_text(generation_fingerprint(spec) + "\n", encoding="utf-8")
         _publish_generation(stage, target)
     return target
+
+
+def generation_spec(plan: dict, plan_hash: str, pins_hash: str) -> GenerationSpec:
+    """整包和本地重放共用安装代标识，单独保留运行计划指纹。"""
+    identity = hashlib.sha256((plan_hash + pins_hash).encode()).hexdigest()[:20]
+    return GenerationSpec(
+        f"plan-{identity}", plan["source_commit"], pins_hash, runtime_plan_sha256=plan_hash
+    )
 
 
 def install_release(
@@ -335,13 +347,11 @@ def install_release(
             "requirements_sha256"
         ):
             raise ToolchainError("原生依赖锁与装配记录不符")
-        identity = hashlib.sha256((plan_hash + pins_hash).encode()).hexdigest()[:20]
-        spec = GenerationSpec(
-            f"plan-{identity}", plan["source_commit"], pins_hash, runtime_plan_sha256=plan_hash
-        )
+        spec = generation_spec(plan, plan_hash, pins_hash)
         if update and not layout.current.exists():
             raise ToolchainError("请先安装该具名实例")
         locks.enter_context(acquire_distro_lock(layout.root))
+        update_journal.require_idle(layout)
         manager = RuntimeRefManager(root=layout.root.parent)
         if not layout.current.exists() and (
             layout.current.is_symlink()
@@ -584,7 +594,8 @@ async def run_init_generation(
                 if event.get("event") == "ready" and not ready and not draining:
                     ready = True
                     try:
-                        _update_last_good(target)
+                        if not update_journal.pending(target.layout):
+                            _update_last_good(target)
                         (target.layout.root / ".kernel-recovery.json").unlink(missing_ok=True)
                     except OSError:
                         logger.warning("无法记录成功安装代", exc_info=True)
@@ -609,7 +620,12 @@ async def run_init_generation(
     except OSError, ValueError, TimeoutError, ToolchainError:
         if process is not None:
             await _finish(process)
-        if rollback and not ready and not stop.is_set():
+        if (
+            rollback
+            and not ready
+            and not stop.is_set()
+            and not update_journal.pending(target.layout)
+        ):
             _rollback_unready(target)
         raise
     finally:

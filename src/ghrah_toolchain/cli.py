@@ -124,6 +124,33 @@ def _cmd_install(args: argparse.Namespace) -> int:
     return _cmd_install_release(args, update=False)
 
 
+def _cmd_local_update(args: argparse.Namespace) -> int:
+    from ghrah_toolchain.local_update import local_update
+
+    result = local_update(
+        _instance_name(args),
+        plan=Path(args.plan) if args.plan else None,
+        indexes=[Path(p) for p in args.index or []],
+        operation=args.operation,
+        confirm=args.confirm,
+        recover=args.recover,
+    )
+    if args.json:
+        _print_result(result)
+    else:
+        print(
+            f"[{result['name']}] {result['state']}  "
+            f"{result['baseline']['generation']} → {result['candidate']['generation']}"
+        )
+        for change in result["changes"]:
+            print(f"  {change['id']}")
+        print(
+            f"变化归档 {result['changed_archive_bytes']} 字节，"
+            f"停机快照预计 {result['space_bytes']['data_copy']} 字节"
+        )
+    return 0
+
+
 def _cmd_runtime_update(args: argparse.Namespace) -> int:
     """更新已停止实例：默认从源码构建正式发行版后安装，也可直接安装已构建发布目录。"""
     name = _instance_name(args)
@@ -533,6 +560,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "packages": _cmd_distribution_packages,
             "install": _cmd_install,
             "update": _cmd_runtime_update,
+            "local-update": _cmd_local_update,
             "start": _cmd_boot,
             "stop": _cmd_stop,
             "restart": _cmd_restart,
@@ -570,6 +598,7 @@ def _service_argv(argv: list[str]) -> list[str]:
             "install",
             "create",
             "update",
+            "local-update",
             "start",
             "stop",
             "restart",
@@ -623,7 +652,7 @@ def main(argv: list[str] | None = None) -> int:
                             if args.command == "self"
                             else "user"
                         ),
-                        "data": None,
+                        "data": getattr(e, "detail", None),
                         "diagnostics": [str(e)],
                     },
                     ensure_ascii=False,
