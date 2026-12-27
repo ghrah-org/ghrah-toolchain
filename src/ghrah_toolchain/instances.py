@@ -234,8 +234,11 @@ def start_instance(
                 raise ToolchainError(f"[{name}] 恢复启动前须停止正在运行的实例")
             return instance_status(name)
         assert_instance_stopped(root)
+        from ghrah_toolchain import local_update, update_journal
+
         plan = _plan(target.tree)
         if ref:
+            update_journal.require_idle(target.layout)
             from ghrah_toolchain.runtime_ref import repoint_current
 
             current = target.layout.current.resolve()
@@ -249,6 +252,7 @@ def start_instance(
             if restore_snapshot:
                 restore_boot_snapshot(target, yes=yes)
             repoint_current(root, target.version)
+        local_update.before_start(target.layout, target.tree, explicit=bool(version))
         identity = {}
         if plan["schema"] in (3, 4):
             data = _data_root(target.layout, target.distro_toml)
