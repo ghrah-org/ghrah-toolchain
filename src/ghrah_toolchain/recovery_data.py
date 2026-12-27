@@ -76,7 +76,22 @@ def data_identity(data: Path) -> list:
 
 @contextmanager
 def data_lease(data: Path) -> Iterator[None]:
-    """同一 Linux 数据根只允许一棵受管进程树或一次切换操作。"""
+    """同一数据根只允许一棵受管进程树或一次切换操作。"""
+    if os.name == "nt":
+        import msvcrt
+
+        # 与数据目录同级，避免锁文件进入数据库快照。崩溃时系统自动释放字节锁。
+        path = data.parent / f".ghrah-data-{data.stat().st_ino:x}.lock"
+        if path.is_symlink() or path.is_junction():
+            raise ToolchainError("数据锁不能是链接")
+        with path.open("a+b") as handle:
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise ToolchainError("无法独占实例数据根，请先确认所有写入者已退出") from exc
+            yield
+        return
     if not sys.platform.startswith("linux"):
         yield
         return
@@ -153,7 +168,7 @@ def _paths(data: Path, stores: set[str]) -> set[str]:
         for name in dirs + names:
             path = root / name
             relative = path.relative_to(data).as_posix()
-            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            if path.is_symlink() or path.is_junction() or not (path.is_dir() or path.is_file()):
                 raise ToolchainError(f"数据路径不安全: {relative}")
             if name in dirs:
                 if any(store.startswith(relative + "/") for store in stores):
@@ -179,8 +194,6 @@ def _walk_error(exc: OSError) -> None:
 
 def inspect_data(data: Path, profile: str, *, initialized: bool) -> dict:
     """逐库检查实际格式和迁移记录，拒绝未知路径、孤立日志与未结束的迁移。"""
-    import fcntl
-
     stores = _STORES[profile].copy()
     try:
         files = _paths(data, stores)
@@ -203,7 +216,14 @@ def inspect_data(data: Path, profile: str, *, initialized: bool) -> dict:
         for file in files:
             if file.endswith(".lock"):
                 with (data / file).open("rb") as handle:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if os.name == "nt":
+                        import msvcrt
+
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return {p: _database(data / p) for p in sorted(found)}
     except BlockingIOError as exc:
         raise ToolchainError("数据文件仍有写入者") from exc

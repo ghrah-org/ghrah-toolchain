@@ -95,6 +95,7 @@ def verify_installed(tree: Path) -> dict:
     )
     if (
         tree.is_symlink()
+        or tree.is_junction()
         or tree.name != spec.gen_id()
         or info.base_version != tree.name
         or info.base_commit != spec.base_commit
@@ -102,12 +103,12 @@ def verify_installed(tree: Path) -> dict:
     ):
         raise ToolchainError(f"安装代身份不符: {tree.name}")
     # 即使是复用的目标代，也要对照包内制品检查实际安装的业务模块。
-    site = tree / "env/.venv/lib/python3.15/site-packages"
+    site = tree / "env/.venv" / ("Lib" if os.name == "nt" else "lib/python3.15") / "site-packages"
     try:
         for wheel in _wheels(tree, plan):
             with ZipFile(wheel) as archive:
                 for name in archive.namelist():
-                    if name.endswith((".py", ".so")):
+                    if name.endswith((".py", ".so", ".pyd", ".dll")):
                         path = site / name
                         if path.resolve() != path or path.read_bytes() != archive.read(name):
                             raise ToolchainError(f"安装代业务模块与制品不符: {name}")

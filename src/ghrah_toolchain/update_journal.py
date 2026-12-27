@@ -2,6 +2,7 @@
 """本地更新回执。读写调用者持有实例锁，未完成的操作独占启动与换代。"""
 
 import json
+import ntpath
 import os
 import re
 import tempfile
@@ -18,6 +19,8 @@ TERMINAL = {"confirmed", "restored", "cancelled", "unchanged"}
 def directory(layout: DistroLayout, operation: str) -> Path:
     if not isinstance(operation, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", operation):
         raise ToolchainError("操作号须为 1–64 位小写字母、数字、短横线或下划线")
+    if ntpath.isreserved(operation):
+        raise ToolchainError("操作号不能使用 Windows 保留名称")
     parent = layout.root / ".local-updates"
     path = parent / operation
     if any(p.is_symlink() or p.is_junction() for p in (parent, path)):
@@ -90,6 +93,8 @@ def _write(path: Path, doc: dict) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temp, path)
+        if os.name == "nt":
+            return  # Windows 不提供目录 fsync，文件内容已在替换前刷盘。
         fd = os.open(path.parent, os.O_DIRECTORY)
         try:
             os.fsync(fd)
