@@ -124,13 +124,18 @@ def _is_sha256(value: object) -> bool:
 def _install_python_env(
     venv: Path, *, python: str, wheels: list[Path], pins: Path, environment: dict[str, str]
 ) -> None:
-    """按锁定输入装配可重定位环境，安装完成后核验依赖。"""
+    """按锁定输入装配环境，核验依赖后在临时代内预编译。"""
     if not wheels or not pins.is_file():
         raise MaterializeError("缺少安装代的 Python 制品或依赖清单")
-    interpreter = f"--python={_venv_python(venv)}"
+    executable = str(_venv_python(venv))
+    interpreter = f"--python={executable}"
+    lib = str(venv / ("Lib" if os.name == "nt" else "lib"))
+    mode = "--invalidation-mode=checked-hash"
     for command in (
         ["uv", "venv", "--relocatable", "--python", python, str(venv)],
         ["uv", "pip", "install", interpreter, "--no-deps", *map(str, wheels), "-r", str(pins)],
         ["uv", "pip", "check", interpreter],
+        # 使用目标解释器，去掉临时目录前缀。仅编译本代的库，避免写入共享解释器。
+        [executable, "-IBS", "-m", "compileall", "-qf", mode, "-s", str(venv), "-e", lib, lib],
     ):
         run_command(command, env=environment, error=MaterializeError)
