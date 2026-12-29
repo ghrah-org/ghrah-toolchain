@@ -13,7 +13,7 @@ from mei.application.packaging import stage_static
 from mei.archive_writer import write_batch
 from mei.native_artifact import execution_target, incompatibility
 from mei.package_allocation import encode_record
-from mei.package_contract import digest, read_document
+from mei.package_contract import IDENTITY, digest, read_document
 from mei.package_distribution import bind_distribution, distribution_documents
 from mei.package_store import open_snapshot
 from mei.recipe import load_recipe
@@ -104,6 +104,8 @@ def _assemble(snapshot, profile, stage, layout, requirements):
             raise BuildError("组合包锁或运行输入与当前快照不符")
     selection = select_inputs(snapshot, lock_raw, inputs_raw, layout=data)
     lock, inputs = json.loads(lock_raw), json.loads(inputs_raw)
+    if source is not None:
+        _check_profile(lock["members"], source.get("development_revision"))
     stage.mkdir()
     snapshot.materialize(lock["members"], stage / "packages")
     packages = {
@@ -180,9 +182,30 @@ def assemble_snapshot(
     }
 
 
+def _check_profile(members: list[dict], development_revision: int | None) -> None:
+    if development_revision is None:
+        if any("development_revision" in pin for pin in members):
+            raise BuildError("含开发成员的组合须指定开发修订")
+        return
+    if "development_revision" not in IDENTITY:
+        raise BuildError("当前 mei 不支持开发修订")
+    from mei.entity.revision import check_development_revision
+
+    check_development_revision(development_revision)
+
+
 def verify_release_inputs(root: Path, plan: dict) -> bytes:
     """核对独立交付的锁、运行输入和声明，禁止同目录出现两份选择。"""
     assembly = plan["assembly"]
+    members = assembly["lock"]["members"]
+    if assembly["profile"] is not None:
+        _check_profile(members, assembly["profile"].get("development_revision"))
+    for pin in members:
+        meta = plan["packages"][pin["id"]]["package"]
+        if ("development_revision" in meta) != ("development_revision" in pin) or meta.get(
+            "development_revision"
+        ) != pin.get("development_revision"):
+            raise BuildError(f"{pin['id']} 开发修订与组合锁不符")
     for path, key in ((LOCK, "lock"), (INPUTS, "inputs")):
         file = root / path
         if file.is_symlink() or file.read_bytes() != encode_record(assembly[key]):
@@ -199,9 +222,12 @@ def verify_release_inputs(root: Path, plan: dict) -> bytes:
     return raw
 
 
-def pack_profile(root: Path, out: Path, plan: dict, revision: int) -> dict:
+def pack_profile(
+    root: Path, out: Path, plan: dict, revision: int, *, development_revision: int | None = None
+) -> dict:
     """从已验证的包运行代生成一个组合包，不重新包装成员。"""
     assembly = plan["assembly"]
+    _check_profile(assembly["lock"]["members"], development_revision)
     profile = plan["id"]
     package_runtime.verify_packages(root, plan)
     verify_runtime_rules(root, plan)
@@ -223,7 +249,12 @@ def pack_profile(root: Path, out: Path, plan: dict, revision: int) -> dict:
         "revision": revision,
         **metadata,
         "requires": [
-            {"id": p["id"], "version": "=" + p["version"], "revision": p["revision"]}
+            {
+                "id": p["id"],
+                "version": "=" + p["version"],
+                "revision": p["revision"],
+                **{k: p[k] for k in ("development_revision",) if k in p},
+            }
             for p in assembly["lock"]["members"]
         ],
         "files": [
@@ -250,7 +281,10 @@ def pack_profile(root: Path, out: Path, plan: dict, revision: int) -> dict:
             (directory / name).write_bytes(data)
         (directory / "recipe.toml").write_text(tomlkit.dumps(recipe), encoding="utf-8")
         staged = directory.parent / "staged"
-        stage_static(load_recipe(directory.parent), staged)
+        selected = load_recipe(directory.parent)
+        if development_revision is not None:
+            selected.packages[profile]["development_revision"] = development_revision
+        stage_static(selected, staged)
         out.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=out.parent) as temp_out:
             candidate = Path(temp_out) / "packages"

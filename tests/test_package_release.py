@@ -10,6 +10,24 @@ from ghrah_toolchain.package_release import check_requirements
 from ghrah_toolchain.rolling import check_package_rollback
 
 
+def test_development_member_cannot_be_repacked_as_official(tmp_path):
+    from ghrah_toolchain.package_release import verify_release_inputs
+
+    member = dict(id="web", revision=5, development_revision=1)
+    assembly = dict(profile=dict(revision=7), lock=dict(members=[member]))
+    plan = dict(assembly=assembly, packages={"web": {"package": member}})
+    with pytest.raises(MeiError, match="含开发成员"):
+        verify_release_inputs(tmp_path, plan)
+    assembly["profile"] = None
+    for number in (None, 2):
+        meta = dict(id="web", revision=5)
+        if number is not None:
+            meta["development_revision"] = number
+        plan["packages"]["web"]["package"] = meta
+        with pytest.raises(MeiError, match="开发修订与组合锁不符"):
+            verify_release_inputs(tmp_path, plan)
+
+
 @pytest.mark.parametrize(
     "line",
     [

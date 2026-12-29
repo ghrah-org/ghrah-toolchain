@@ -33,6 +33,26 @@ def _plan(revision):
     )
 
 
+def test_compare_development_profiles_and_members():
+    pytest.importorskip("mei.entity.revision")
+    first = _plan(6)
+    dev = deepcopy(first)
+    dev["assembly"]["profile"].update(development_revision=2, sha256="b" * 64)
+    dev["assembly"]["lock"]["members"][0].update(development_revision=1, sha256="c" * 64)
+    official = _plan(7)
+    official["assembly"]["lock"]["members"][0].update(revision=3, sha256="d" * 64)
+    for before, after in ((first, dev), (dev, official)):
+        assert [c["id"] for c in _changes(before, after)] == ["ghrah", "observer"]
+        with pytest.raises(ToolchainError, match="降级"):
+            _changes(after, before)
+    higher = deepcopy(dev)
+    higher["assembly"]["profile"].update(development_revision=10, sha256="e" * 64)
+    assert [c["id"] for c in _changes(dev, higher)] == ["ghrah"]
+    higher["assembly"]["lock"] = first["assembly"]["lock"]
+    with pytest.raises(ToolchainError, match="成员 observer"):
+        _changes(dev, higher)
+
+
 def test_compare_pins_by_package_version():
     before, after = _plan(6), _plan(7)
     assert [row["id"] for row in _changes(before, after)] == ["ghrah"]
@@ -200,3 +220,111 @@ def test_windows_checks_installed_path_in_utf16(tmp_path):
 def test_reject_reserved_operation_names(layout):
     with pytest.raises(ToolchainError, match="操作号"):
         journal.directory(layout, "com1")
+
+
+def _desktop():
+    plan = _plan(6)
+    plan["source_commit"] = "f" * 64
+    plan["assembly"].update(
+        layout_sha256="1" * 64, requirements_sha256="2" * 64, inputs={"services": {}}
+    )
+    plan.update(
+        services={},
+        templates={},
+        packages={"observer": {"package": {"artifacts": [{"format": "web-assets"}]}}},
+    )
+    return plan
+
+
+def test_explicit_return_to_original_web_pins_only():
+    pytest.importorskip("mei.entity.revision")
+    original = _desktop()
+    dev = deepcopy(original)
+    dev["assembly"]["profile"].update(development_revision=7, sha256="b" * 64)
+    dev["assembly"]["lock"]["members"][0].update(development_revision=2, sha256="c" * 64)
+    with pytest.raises(ToolchainError, match="降级"):
+        _changes(dev, original)
+    changes = _changes(dev, original, return_to_release=True)
+    assert [item["id"] for item in changes] == ["ghrah", "observer"]
+    for field, value in (("revision", 1), ("version", "0.2.0"), ("development_revision", 1)):
+        other = deepcopy(original)
+        other["assembly"]["lock"]["members"][0][field] = value
+        with pytest.raises(ToolchainError, match="正式"):
+            _changes(dev, other, return_to_release=True)
+    for key in ("layout_sha256", "requirements_sha256"):
+        other = deepcopy(original)
+        other["assembly"][key] = "3" * 64
+        with pytest.raises(ToolchainError, match="布局|运行依赖"):
+            _changes(dev, other, return_to_release=True)
+    dev["packages"]["observer"]["package"]["artifacts"][0]["format"] = "wheel"
+    with pytest.raises(ToolchainError, match="数据写入程序"):
+        _changes(dev, original, return_to_release=True)
+
+
+def test_legacy_high_revision_requires_identical_runtime():
+    official = _desktop()
+    legacy = deepcopy(official)
+    legacy["assembly"]["profile"].update(revision=900, sha256="d" * 64)
+    legacy["source_commit"] = "e" * 64
+    with pytest.raises(ToolchainError, match="降级"):
+        _changes(legacy, official)
+    changes = _changes(legacy, official, return_to_release=True)
+    assert [item["id"] for item in changes] == ["ghrah"]
+    for key, value in (("services", {"extra": {}}), ("boot", ["observer", "other"])):
+        with pytest.raises(ToolchainError, match="完全相同"):
+            _changes(legacy, {**official, key: value}, return_to_release=True)
+    official["assembly"]["lock"]["members"][0]["sha256"] = "0" * 64
+    with pytest.raises(ToolchainError, match="完全相同"):
+        _changes(legacy, official, return_to_release=True)
+
+
+def test_return_cannot_be_resumed_as_normal_update(layout, monkeypatch):
+    from mei.package_contract import digest
+
+    raw = b"plan"
+    doc = dict(
+        _doc("return"),
+        state="before-stop",
+        transition={
+            "baseline": "old",
+            "candidate": "new",
+            "return_to_release": True,
+        },
+    )
+    doc["candidate"]["runtime_plan_sha256"] = digest(raw)
+    monkeypatch.setattr(update, "_active", lambda *_: doc)
+    for mode in (
+        None,
+        dict(doc["transition"], return_to_release=False),
+        dict(doc["transition"], candidate="other"),
+    ):
+        with pytest.raises(ToolchainError, match="操作号已绑定"):
+            update._prepare_update(layout, raw, [], "return", mode)
+
+
+def test_cross_source_recheck_never_combines_indexes(tmp_path, monkeypatch):
+    from mei.package_contract import digest
+
+    from ghrah_toolchain import package_replay as replay
+
+    indexes = [tmp_path / "old", tmp_path / "new"]
+    doc = dict(
+        changes=[{}],
+        transition={"return_to_release": False},
+        root_id="ghrah",
+        target="linux-x86_64-gnu",
+        service_contract_sha256=replay._service_pin.SHA256,
+    )
+    for side in ("baseline", "candidate"):
+        raw = side.encode()
+        (tmp_path / side).mkdir()
+        (tmp_path / side / "plan.json").write_bytes(raw)
+        doc[side] = {"profile": {"id": "ghrah"}, "selection_sha256": digest(raw)}
+    calls = []
+    monkeypatch.setattr(replay, "apply", lambda *a, **k: calls.append((k["plan"], k["index"])))
+    replay.recheck(tmp_path, doc, indexes)
+    assert calls == [(b"baseline", indexes[:1]), (b"candidate", indexes[1:])]
+    doc.pop("transition")
+    calls.clear()
+    replay.recheck(tmp_path, doc, indexes)
+    assert calls == [(b"baseline", indexes), (b"candidate", indexes)]

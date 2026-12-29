@@ -87,6 +87,7 @@ def pack_release(
     *,
     rolling: list[str] | None = None,
     profile_revision: int | None = None,
+    development_revision: int | None = None,
 ) -> dict:
     """允许单独提高组合包修订号，保持原有成员包字节不变。"""
     if profile_revision is None:
@@ -103,7 +104,11 @@ def pack_release(
 
             if rolling:
                 raise BuildError("包运行代只支持精确组合锁，请从新快照重新装配")
-            return pack_profile(root, out, plan, profile_revision)
+            return pack_profile(
+                root, out, plan, profile_revision, development_revision=development_revision
+            )
+        if development_revision is not None:
+            raise BuildError("旧组件组合不支持开发修订")
         _owned_release(root)
         if not all(isinstance(plan.get(k), str) for k in ("version", "target")):
             raise BuildError("运行描述缺少版本或目标")

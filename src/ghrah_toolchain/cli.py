@@ -84,6 +84,7 @@ def _cmd_distribution_packages(args: argparse.Namespace) -> int:
             args.revision,
             rolling=args.rolling,
             profile_revision=args.profile_revision,
+            development_revision=args.development_revision,
         )
     else:
         result = assemble_release(
@@ -124,17 +125,38 @@ def _cmd_install(args: argparse.Namespace) -> int:
     return _cmd_install_release(args, update=False)
 
 
+def _pin_label(pin: dict | None) -> str:
+    if pin is None:
+        return "无"
+    revision = str(pin["revision"])
+    if "development_revision" in pin:
+        from mei.entity.revision import revision_text
+
+        revision = revision_text(pin)
+    return f"{pin['version']} r{revision}"
+
+
 def _cmd_local_update(args: argparse.Namespace) -> int:
     from ghrah_toolchain.local_update import local_update
 
-    result = local_update(
-        _instance_name(args),
-        plan=Path(args.plan) if args.plan else None,
-        indexes=[Path(p) for p in args.index or []],
-        operation=args.operation,
-        confirm=args.confirm,
-        recover=args.recover,
-    )
+    if (
+        args.from_repo is not None
+        or args.profile_sha256 is not None
+        or args.baseline_repo is not None
+        or args.return_to_release
+    ):
+        from ghrah_toolchain.commands.repo import update_from_repo
+
+        result = update_from_repo(_instance_name(args), args)
+    else:
+        result = local_update(
+            _instance_name(args),
+            plan=Path(args.plan) if args.plan else None,
+            indexes=[Path(p) for p in args.index or []],
+            operation=args.operation,
+            confirm=args.confirm,
+            recover=args.recover,
+        )
     if args.json:
         _print_result(result)
     else:
@@ -142,8 +164,13 @@ def _cmd_local_update(args: argparse.Namespace) -> int:
             f"[{result['name']}] {result['state']}  "
             f"{result['baseline']['generation']} → {result['candidate']['generation']}"
         )
+        if "transition" in result:
+            transition = result["transition"]
+            action = "回到正式组合" if transition["return_to_release"] else "跨源升级"
+            print(f"{action}  {transition['baseline']} → {transition['candidate']}")
         for change in result["changes"]:
-            print(f"  {change['id']}")
+            before, after = _pin_label(change["before"]), _pin_label(change["after"])
+            print(f"  {change['id']}  {before} → {after}")
         print(
             f"变化归档 {result['changed_archive_bytes']} 字节，"
             f"停机快照预计 {result['space_bytes']['data_copy']} 字节"
@@ -546,7 +573,12 @@ def _build_parser() -> argparse.ArgumentParser:
         )
         manifest.set_defaults(func=mei_cli.execute, mei_action=command)
 
+    from ghrah_toolchain.commands.environment import register_environment
+    from ghrah_toolchain.commands.repo import register_repo
     from ghrah_toolchain.commands.user import register_user_commands
+
+    register_repo(subparsers)
+    register_environment(subparsers)
 
     component = subparsers.add_parser("component", help="组件开发工具")
     component_commands = component.add_subparsers(dest="component_command", required=True)
@@ -630,7 +662,7 @@ def main(argv: list[str] | None = None) -> int:
 
             verify_contract()
         # 显式 config 命令不依赖已有偏好，错误配置仍能逐键修正。
-        if getattr(args, "config_action", None) is None:
+        if args.command != "env" and getattr(args, "config_action", None) is None:
             from ghrah_toolchain.user_config import config_view
 
             preferences = config_view()
@@ -650,6 +682,8 @@ def main(argv: list[str] | None = None) -> int:
                             if args.command in {"check", "metadata"}
                             else "toolchain"
                             if args.command == "self"
+                            else args.command
+                            if args.command in {"repo", "env"}
                             else "user"
                         ),
                         "data": getattr(e, "detail", None),

@@ -117,6 +117,14 @@ def register_user_commands(subparsers, handlers):
     _json(local)
     local.add_argument("--plan", help="已核验的发行端 runtime-plan.json，省略操作号时只预览")
     local.add_argument("--index", action="append", help="可信目录源，可重复。默认使用 mei 的活动源")
+    local.add_argument("--from-repo", help="按名读取本地目录源，须同时指定 --profile-sha256")
+    local.add_argument("--baseline-repo", help="跨源升级时用于独立重放当前代的目录源名")
+    local.add_argument(
+        "--return-to-release",
+        action="store_true",
+        help="显式回到同基线正式组合或等价低号组合，须同时指定两个目录源和目标摘要",
+    )
+    local.add_argument("--profile-sha256", help="锁定本次升级的完整组合包摘要")
     local.add_argument("--operation", help="本地操作号。单独指定可查询进度")
     action = local.add_mutually_exclusive_group()
     action.add_argument("--confirm", action="store_true", help="宿主验收后确认已就绪的候选")
@@ -126,6 +134,9 @@ def register_user_commands(subparsers, handlers):
     pack.add_argument("--release", required=True)
     pack.add_argument("--revision", type=int, default=1, help="本批次的包修订号")
     pack.add_argument("--profile-revision", type=int, help="仅组合包的修订号，默认同本批次")
+    pack.add_argument(
+        "--development-revision", type=int, metavar="N", help="在组合包基线修订上附加开发序号"
+    )
     pack.add_argument(
         "--rolling",
         action="append",

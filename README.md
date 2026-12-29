@@ -32,6 +32,108 @@ uv run --locked ghrah distro assemble --help
 export GHRAH_HOME="$HOME/.ghrah-v03"
 ```
 
+## 从 GitHub 建立 Linux 开发软件源
+
+使用包含 `repo create` 的本地工具链和受信的九夏发行仓。下例在工具链仓根执行，假定发行仓位于 `../ghrah`。首次试用单独设置 `MEI_HOME`，避免影响日用源。
+
+```sh
+export MEI_HOME="$HOME/.local/share/ghrah-dev/mei"
+export GHRAH_REPO_BUILDER="$(realpath ../ghrah)"
+unset MEI_ROOT MEI_INDEX
+uv run --locked ghrah repo create linux --at "$MEI_HOME/repos/linux" --include text-editor
+uv run --locked mei sync linux --select ghrah --select text-editor
+uv run --locked mei add ghrah text-editor -s --index "$MEI_HOME/repos/linux"
+```
+
+仅支持 Linux x86_64 GNU 本机构建。发行仓提供 `scripts/repo_create.py` 和验签公钥，也可用 `--builder` 指定。默认从 `ghrah-org/ghrah` 的 GitHub 主线取发行清单并拉取各组件的签名提交。需要 Python 3.15.2、Git、GnuPG、curl、uv、Node、pnpm 和所选 mei 的配方隔离环境。已有锁定 wheel 目录和预热好的 uv、pnpm 缓存时可传 `--wheels 目录`。
+
+默认构建主版和独立的管理包索引。选装编辑器入源后，单独请求 `ghrah` 仍只选择主版。源名和目录均要求未占用。创建完成才登记，首个登记自动成为默认源，已有默认源保持原样。最后两条命令分别同步和预览，不安装或更新实例。`--json` 返回来源提交、包数量、版本、修订和摘要。完整记录保存在源内的 `build-report.json`。
+
+## 自动准备开发桌面
+
+新开发者可以使用发行仓提供的 Linux x86_64 GNU 引导包。核对可信摘要后运行 `python3 -IS ghrah-dev.pyz`，把 `~/.local/bin` 加入 PATH，即可执行 `ghrah-dev start`。进入组件仓修改源码后，执行 `ghrah-dev deploy`。快捷命令调用的是随引导包安装的独立工具链，等价于下文的 `ghrah env`。
+
+已安装支持开发修订的管理工具及构建依赖时，也可直接执行 `ghrah env init --from-github --builder /path/to/ghrah`。它会按发行仓脚本验签 GitHub 主线、预热当前开发环境的 uv 与 pnpm 缓存、构建本地源，并保留同一批运行依赖用于安装。该入口与手动提供 `--from-repo`、`--wheels` 互斥。已完成初始化时不会拉取新主线或重置桌面。
+
+## 从本地源初始化持久开发桌面
+
+使用带有 `env` 子命令的工具链、Linux x86_64 GNU 和 uv。准备受信任的本地累计目录源及其对应的运行依赖 wheel 目录。在工具链源码仓内可将下列命令中的 `ghrah` 换成 `.venv/bin/ghrah`。
+
+```sh
+ghrah env init --from-repo /path/to/linux --wheels /path/to/wheels
+ghrah env start
+ghrah env status
+ghrah env stop
+```
+
+首次初始化会复制运行源、历史、发行计划和 wheel，向独立的 mei 登记并同步 `project`，再安装 `trial`。可加 `--builder /path/to/ghrah` 保存受信发行仓路径。启动和查看状态不需要发行仓、原始输入目录或手工设置环境变量。初始化不自动启动，重复执行 `ghrah env init` 会检查已有环境。缺少依赖时用 `ghrah env init --wheels /path/to/complete-wheels` 补齐后续装。同名不同内容的 wheel、不同索引和非空无标识目录会被拒绝。
+
+默认数据目录为 `~/.local/share/ghrah/dev/default`，遵循宿主 XDG 设置。每条命令均可用 `--env NAME` 选择另一环境，或用 `--env-dir ABS` 指定外置绝对目录。外置目录每次都要指定。不要移动安装目录或直接修改 `environment.toml` 中的身份字段。用 `--json` 获取环境 ID、状态和安装代。尚未初始化时 `status` 不创建目录。
+
+启动完成后打开命令输出的本机桌面链接。关掉终端后服务继续运行，新终端执行 `ghrah env start` 可复用当前进程或启动已停止的桌面。端口动态分配，重新启动后请使用新链接。停机保留模型与 MCP、项目和工作区。开发桌面的数据与日用实例分开，首次使用为空。原有 `ghrah start`、`ghrah distro` 和 `mei` 命令仍使用各自选定的安装域。
+
+## 从当前组件一键升级开发桌面
+
+在已初始化的开发环境中，使用支持开发修订的 mei、带试验组合派生入口的受信发行仓和本机 MXC。进入组件仓根目录，例如 `ghrah-agentconf-client`，日常迭代只需执行以下命令。
+
+```sh
+ghrah env deploy
+```
+
+工具链从当前目录识别配方，按发行仓的 `.github/nightly.toml` 选择同仓输出。例如设置仓根目录会构建设置页和服务。只改页面时可执行 `ghrah env deploy --package agentconf-settings-web`。工作目录存在多份上级配方时，显式传入 `--component /path/to/ghrah-agentconf-client`。若初始化时未保存发行仓，本次传入 `--builder /path/to/ghrah`。
+
+| 你想做的事 | 命令 |
+| --- | --- |
+| 核对会构建哪些成员、预计分配什么修订 | `ghrah env deploy --dry-run` |
+| 只制包并发布到当前开发环境的 project 源 | `ghrah env publish` |
+| 对比本地源与桌面实际安装的成员 | `ghrah env update --dry-run` |
+| 应用本地源的当前组合 | `ghrah env update` |
+| 只在源仍选中指定组合时升级 | `ghrah env update --profile-sha256 <组合摘要>` |
+
+三条命令都支持 `--env NAME`、`--env-dir ABS` 和 `--json`。发布只写环境内的本地目录源。重复构建会比较包内容，未改变的成员保留原锁。若已单独发布或上次升级中断，重复 deploy 仍会检查桌面是否已经切代。只想继续升级时直接运行 update，无需再制包。发布成功后升级失败可从回执获取组合摘要。
+
+开发修订以源中选中的正式修订为基线。例如源为 r5、同版本配方已准备 r6 时，开发桌面将本次构建标为 r5-dev.N，保留磁盘上的 r6 和原始配方摘要。配方低于基线、超前多于一版、版本或目标不符时拒绝。原有 `repo derive` 仍要求正式修订完全一致。
+
+制包、解析和候选检查期间桌面可继续运行。只有需要切代时才短暂停机，沿用实例更新事务的快照和启动检查。原来运行的桌面会重新启动并输出新地址，原来停止的桌面继续停机。请先保存界面中未提交的编辑。没有变更时不创建安装代或重启。
+
+首次制包需按配方准备工具和离线缓存。Linux 上将已核验的 MXC 1.3.0 `lxc-exec` 放在环境的 `tools/bin` 或 PATH，也可传 `--lxc-exec /absolute/path/to/lxc-exec`。模型与 MCP 双包还需要 Python 3.15、uv、Node 和 pnpm。运行依赖 wheel 与制包缓存分开。预热时只给预热进程设置 `UV_CACHE_DIR=C/uv`、`XDG_CACHE_HOME=C`、`PNPM_HOME=C/pnpm`，其中 C 是 `~/.cache/ghrah/dev-cache/<环境 ID>`（遵循 XDG 缓存设置）。按组件的 `uv-build-constraints.txt` 在临时虚拟环境中安装构建依赖，按 Web 锁文件在受信源码副本中运行 `pnpm install --frozen-lockfile --ignore-scripts`。正式制包由 mei 在 MXC 内离线完成。保留 pnpm 的包文件和版本元数据。
+
+## 从本地源码更新开发源
+
+在 Linux x86_64 GNU 下使用支持开发修订的 mei 和工具链，设置 `GHRAH_REPO_BUILDER` 指向带 `scripts/repo_derive.py` 的受信发行仓。当前锁定的旧 mei wheel 缺少这项能力。要直接试用源码，可在独立 Python 3.15 环境安装两仓，例如在工具链仓根执行 `uv pip install --no-sources ../mei .`。准备好配方所需的原生工具、离线缓存和官方 MXC 执行器。
+
+以下示例使用已经通过 `ghrah repo create` 或 `mei source add-directory` 登记的独立开发源 `settings`。先预览，只发布设置页面时去掉第二个 `--package`。
+
+```sh
+ghrah repo derive settings --component ../ghrah-agentconf-client \
+  --package agentconf-settings-web --package ghrah-agentconf-client --dry-run
+ghrah repo derive settings --component ../ghrah-agentconf-client \
+  --package agentconf-settings-web --package ghrah-agentconf-client --json
+```
+
+命令读取工作树，包括选区中的未提交修改。省略 `--package` 时只构建 `--component` 入口本身的单包配方，例如 `--component ../ghrah-agentconf-client/web`。点名时按发行仓的组件映射解析入口。可用 `--base` 指定预期父组合的完整摘要，`--builder` 指定发行仓，`--lxc-exec` 指定官方执行器的绝对路径。
+
+开发序号分别按组合及成员的历史递增。预览不构建、不占号。未变包保留原归档，全部相同时返回 `unchanged`。发布不切换默认源、同步缓存或操作实例。取返回值的 `data.profile.sha256` 作为 `PROFILE`，在对应的隔离实例中先预览。
+
+```sh
+ghrah distro local-update trial --from-repo settings --profile-sha256 "$PROFILE" --json
+```
+
+按名模式直接读取本地源，用显式摘要锁定目标，不能同时传入 `--plan` 或 `--index`。采用候选时给预览命令加上新的 `--operation` 操作号。若返回 `before-stop`，先保存工作并停止该实例，再以相同参数提交。进入 `switched` 后启动实例，检查服务及数据，最后用 `ghrah distro local-update trial --operation "$OP" --confirm` 确认。查询、确认和恢复只需实例名与操作号。
+
+## 从开发组合切回发行组合
+
+保留当前代的完整开发源 `settings`，另将已核验的发行目录源登记为 `nightly`。先从发行回执取得目标组合包的完整 SHA-256，存入 `PROFILE`。两份源各自提供所需原包。以下命令只预览。
+
+```sh
+ghrah distro local-update trial --baseline-repo settings \
+  --from-repo nightly --profile-sha256 "$PROFILE" --json
+```
+
+后续正式修订走普通升级，例如 `r5-dev.12 → r6`。组合及每个发生替换的成员都须独立前进。若要撤掉同一基线上的开发改动，例如只把界面从 `r5-dev.1` 还原到 `r5`，在上述命令中加 `--return-to-release`。该选项也能纠正早期的手填高组合号，要求运行内容完全一致。服务写入程序变化时不能直接退回旧程序。
+
+按[跨源升级和受限回归](docs/package-assembly.md#跨源升级和受限回归)核对预览，再用相同参数和新操作号执行。选取目标不会改变 mei 默认源，也不会让实例自动跟踪后续发行。
+
 ## 检查清单和构建发行版
 
 `ghrah check` 与 `ghrah metadata` 都需要显式选择一份清单。校验所需的 Schema 随 wheel 分发。以下示例中的相对路径从运行时源码仓计算。
@@ -86,6 +188,8 @@ ghrah distro stop demo
 可用 `--revision N` 选择安装库仍保留的修订。输出包含 `distribution-lock.json`、`distribution-inputs.json`、装配声明、原生依赖锁、`packages/` 和 `runtime-plan.json`。安装时校验文件与依赖，在切换前执行管理器预检。装配和更新均不自动启动服务。
 
 若要把本次选择交给另一台机器，可执行 `ghrah distro pack --release "$work/release" --profile-revision 1 --out "$work/profile"`。这一命令只生成一份组合包，源中还需保留精确锁定的七份原始归档。装好组合包后执行 `ghrah distro assemble subject-project --root "$MEI_ROOT" --out "$work/restored"`，工具链从组合包读取声明、原生锁及运行输入，并逐项复核当前快照。变更成员时从新快照重新选择，按需提高组合包修订号。新格式暂不接受 `--rolling`。
+
+使用支持开发修订的 mei 时，可为组合包单独指定开发序号。例如 `ghrah distro pack --release "$work/release" --profile-revision 7 --development-revision 2 --out "$work/dev2"` 生成 `r7-dev.2`。每个成员保留自身版本、修订、可选开发序号和归档摘要。组合包的依赖下界包含成员开发序号，安装和装配仍须逐项匹配精确锁。含开发成员时必须指定组合开发序号。旧组件包和旧版 mei 不支持此参数。
 
 ## 通过外部 mei 装配固定发行版
 

@@ -17,6 +17,7 @@ from ghrah_toolchain.errors import ToolchainError
 from ghrah_toolchain.init_generation import generation_spec
 from ghrah_toolchain.package_release import assemble_snapshot
 from ghrah_toolchain.release_output import PLAN
+from ghrah_toolchain.rolling import check_package_rollback
 
 
 def _profile(plan):
@@ -46,20 +47,49 @@ def _pins(plan):
     return pins
 
 
-def _changes(old, new):
+def _check_return(old, new, before, after):
+    """只移除有原始正式锁的开发修订，或纠正早期手填的等价高号组合。"""
+    if before.keys() != after.keys() or any("development_revision" in p for p in after.values()):
+        raise ToolchainError("回归需要相同成员集合的正式组合")
+    if "development_revision" not in before["ghrah"]:
+        # 旧制包流程没有开发标记。仅允许更换组合号与它的两个派生摘要。
+        profile = dict(
+            before["ghrah"], revision=after["ghrah"]["revision"], sha256=after["ghrah"]["sha256"]
+        )
+        equivalent = dict(
+            old, assembly=dict(old["assembly"], profile=profile), source_commit=new["source_commit"]
+        )
+        if _profile(new) >= _profile(old) or equivalent != new:
+            raise ToolchainError("旧式高号组合仅允许回到运行内容完全相同的低号组合")
+        return
+    for name, pin in before.items():
+        if pin == after[name]:
+            continue
+        formal = {k: v for k, v in pin.items() if k != "development_revision"}
+        formal["sha256"] = after[name]["sha256"]
+        if "development_revision" not in pin or formal != after[name]:
+            raise ToolchainError(f"{name} 只能回到对应的同版本正式修订")
+    if old["assembly"]["layout_sha256"] != new["assembly"]["layout_sha256"]:
+        raise ToolchainError("回归不允许更换组合布局")
+    check_package_rollback(old, new)
+
+
+def _changes(old, new, *, return_to_release=False):
     before, after = _pins(old), _pins(new)
     if any(old[k] != new[k] for k in ("schema", "target")) or any(
         old["assembly"][k] != new["assembly"][k] for k in ("root", "snapshot_target")
     ):
         raise ToolchainError("本地升级不允许更换内核布局、逻辑根或执行目标")
-    if _profile(new) <= _profile(old):
+    if return_to_release:
+        _check_return(old, new, before, after)
+    elif _profile(new) <= _profile(old):
         raise ToolchainError("拒绝降级或同修订不同内容的组合")
     changes = []
     for key in sorted(before.keys() | after.keys()):
         a, b = before.get(key), after.get(key)
         if a == b:
             continue
-        if a and b and package_version(b) <= package_version(a):
+        if not return_to_release and a and b and package_version(b) <= package_version(a):
             raise ToolchainError(f"成员 {key} 同号替换或降级")
         changes.append({"id": key, "before": a, "after": b})
     return changes
@@ -111,6 +141,12 @@ def _replay(folder, raw, indexes, sources):
     }
 
 
+def _side_indexes(indexes, transition, side):
+    if transition is None:
+        return indexes or None
+    return [indexes[0 if side == "baseline" else 1]]
+
+
 def recheck(folder: Path, doc: dict, indexes: list[Path]) -> None:
     """停机前可能已经过了一段时间。重新确认来源、过期和撤回状态。"""
     service.verify_contract()
@@ -124,13 +160,13 @@ def recheck(folder: Path, doc: dict, indexes: list[Path]) -> None:
             "add",
             [doc[side]["profile"]["id"]],
             plan=exact,
-            index=indexes or None,
+            index=_side_indexes(indexes, doc.get("transition"), side),
             root_id=doc["root_id"],
             target=doc["target"],
         )
 
 
-def replay(tree: Path, raw: bytes, indexes: list[Path], work: Path) -> dict:
+def replay(tree: Path, raw: bytes, indexes: list[Path], work: Path, *, transition=None) -> dict:
     """索引由调用方指定或由 mei 提供已验证的活动快照。只读源，不联网。"""
     service.verify_contract()
     old = kernel_recovery.verify_installed(tree)
@@ -140,20 +176,44 @@ def replay(tree: Path, raw: bytes, indexes: list[Path], work: Path) -> dict:
     candidate = json.loads(raw)
     _profile(old)
     _profile(candidate)
-    changes = [] if raw == previous else _changes(old, candidate)
+    returning = transition is not None and transition["return_to_release"]
+    if returning and "development_revision" in candidate["assembly"]["profile"]:
+        raise ToolchainError("回归目标必须是正式组合")
+    changes = [] if raw == previous else _changes(old, candidate, return_to_release=returning)
     if indexes:
-        sources = PackageSources([Index.load(path) for path in indexes])
+        loaded = [Index.load(path) for path in indexes]
     else:
         active = selected_index(None)
         if active is None:
             raise ToolchainError("请指定受信任的 --index 或先同步 mei 软件源")
-        sources = PackageSources([active])
-    old_record = _replay(work / "baseline", previous, indexes or None, sources)
+        loaded = [active]
+    sources = PackageSources(loaded)
+    baseline = target = sources
+    if transition is not None:
+        # 全局保留同身份异包与撤回检查。重放时两边均须独立提供完整归档。
+        baseline, target = (PackageSources([index]) for index in loaded)
+        for plan, origin in ((old, baseline), (candidate, target)):
+            for pin in _pins(plan).values():
+                if pin["sha256"] not in origin.by_hash:
+                    raise ToolchainError(f"{pin['id']} 不在对应的目录源中，无法独立重放")
+                if sources.by_hash[pin["sha256"]]["yanked"]:
+                    raise ToolchainError(f"{pin['id']} 已被其中一个源撤回")
+        if returning and "development_revision" in old["assembly"]["profile"]:
+            if candidate["assembly"]["profile"]["sha256"] not in baseline.by_hash:
+                raise ToolchainError("开发源中找不到指定的正式基线组合")
+    old_record = _replay(
+        work / "baseline", previous, _side_indexes(indexes, transition, "baseline"), baseline
+    )
     if old_record["generation"] != tree.name:
         raise ToolchainError("重建的旧代身份与当前不符")
     new_record = (
-        _replay(work / "candidate", raw, indexes or None, sources) if changes else old_record
+        _replay(work / "candidate", raw, _side_indexes(indexes, transition, "candidate"), target)
+        if changes or transition is not None
+        else old_record
     )
+    if transition is not None:
+        old_record["index_sha256"] = baseline.digest
+        new_record["index_sha256"] = target.digest
     added = {c["after"]["sha256"] for c in changes if c["after"]}
     return {
         "baseline": old_record,
@@ -163,6 +223,7 @@ def replay(tree: Path, raw: bytes, indexes: list[Path], work: Path) -> dict:
         "service_contract_sha256": _service_pin.SHA256,
         "source_sha256": sources.digest,
         "sources": [index.summary() for index in sources.indexes],
+        **({"transition": transition} if transition is not None else {}),
         "changes": changes,
         "changed_archive_bytes": sum(sources.by_hash[k]["size"] for k in added),
     }

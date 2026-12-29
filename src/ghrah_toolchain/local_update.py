@@ -102,10 +102,10 @@ def _space(root):
     return sum(p.stat().st_size for p in root.rglob("*") if not p.is_symlink() and p.is_file())
 
 
-def _stage(layout, raw, indexes, work, operation):
+def _stage(layout, raw, indexes, work, operation, transition=None):
     old = _current(layout)
     _, data, binding = _configuration(layout)
-    result = replay(old.path, raw, indexes, work)
+    result = replay(old.path, raw, indexes, work, transition=transition)
     if _current(layout) != old or _configuration(layout)[2] != binding:
         raise ToolchainError("重放期间实例已改变，请重新预览")
     recovery = "no-change"
@@ -144,10 +144,12 @@ def _active(layout, operation):
     return journal.load(layout, operation)
 
 
-def _prepare_update(layout, raw, indexes, operation):
+def _prepare_update(layout, raw, indexes, operation, transition=None):
     dest = journal.directory(layout, operation)
     doc = _active(layout, operation)
     if doc:
+        if doc.get("transition") != transition:
+            raise ToolchainError("操作号已绑定另一组软件源或回归方式")
         if digest(raw) != doc["candidate"]["runtime_plan_sha256"]:
             raise ToolchainError("操作号已绑定另一份发行计划")
         if doc["state"] != "before-stop":
@@ -165,6 +167,7 @@ def _prepare_update(layout, raw, indexes, operation):
             if (
                 doc["name"] != layout.root.name
                 or doc["operation"] != operation
+                or doc.get("transition") != transition
                 or doc["state"] != "preview"
                 or "history" in doc
                 or doc["candidate"]["runtime_plan_sha256"] != digest(raw)
@@ -177,7 +180,7 @@ def _prepare_update(layout, raw, indexes, operation):
             with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
                 stage = Path(temp) / "stage"
                 stage.mkdir()
-                doc = _stage(layout, raw, indexes, stage, operation)
+                doc = _stage(layout, raw, indexes, stage, operation, transition)
                 (stage / "intent.json").write_bytes(encode_record(doc))
                 stage.rename(dest)
         doc = journal.record(layout, doc, "before-stop" if doc["changes"] else "unchanged")
@@ -365,6 +368,8 @@ def local_update(
     *,
     plan: Path | None = None,
     indexes: list[Path] | None = None,
+    baseline_index: Path | None = None,
+    return_to_release: bool = False,
     operation: str | None = None,
     confirm: bool = False,
     recover: bool = False,
@@ -382,6 +387,18 @@ def local_update(
         raise ToolchainError("本地包更新需要 Linux 或 Windows 上已有的普通实例目录")
     if (confirm and recover) or (plan and (confirm or recover)) or (not plan and indexes):
         raise ToolchainError("计划与确认、恢复或查询命令不能混用")
+    transition = None
+    if baseline_index is not None or return_to_release:
+        if not plan or baseline_index is None or not indexes or len(indexes) != 1:
+            raise ToolchainError("跨源升级需要分别指定当前代和候选代的目录源")
+        if baseline_index.samefile(indexes[0]):
+            raise ToolchainError("跨源操作需要两个独立目录源")
+        transition = {
+            "baseline": str(baseline_index),
+            "candidate": str(indexes[0]),
+            "return_to_release": return_to_release,
+        }
+        indexes = [baseline_index, indexes[0]]
     try:
         if operation is None:
             if (layout.root / ".kernel-recovery.json").exists():
@@ -390,7 +407,9 @@ def local_update(
             if not plan or confirm or recover:
                 raise ToolchainError("请提供 --plan 预览或指定 --operation")
             with tempfile.TemporaryDirectory() as temp:
-                return _stage(layout, plan.read_bytes(), indexes or [], Path(temp), None)
+                return _stage(
+                    layout, plan.read_bytes(), indexes or [], Path(temp), None, transition
+                )
         journal.directory(layout, operation)
         if not plan and not recover and not confirm:
             doc = _active(layout, operation)
@@ -401,7 +420,9 @@ def local_update(
             if (layout.root / ".kernel-recovery.json").exists():
                 raise ToolchainError("请先处理跨内核切换")
             if plan:
-                return _prepare_update(layout, plan.read_bytes(), indexes or [], operation)
+                return _prepare_update(
+                    layout, plan.read_bytes(), indexes or [], operation, transition
+                )
             doc = _active(layout, operation)
             if not doc:
                 raise ToolchainError("找不到该操作的更新回执")
