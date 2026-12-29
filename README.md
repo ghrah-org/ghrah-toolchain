@@ -17,7 +17,7 @@
 
 ## 从源码安装工具链用于开发
 
-本地预览 `0.3.0a7` 使用 `mei==0.1.0a4`。在仓库根运行以下命令，`MEI_REPO` 指向选定的 mei 源码绝对路径。也可以把已核验的同一 wheel 放入 `wheelhouse/`。锁文件记录 wheel 的摘要，普通安装不会重锁。
+工具链 `0.3.0a7` 使用 `mei==0.1.0a4`。`uv.lock` 按摘要锁定了从 [mei 提交 2041573](https://github.com/ghrah-org/mei/commit/20415736bfed735668ad2c81c2097bc8571ab3f8) 构建的 wheel。将 `MEI_REPO` 设为该提交的干净检出目录的绝对路径，在工具链仓库根目录运行以下命令。如果 `wheelhouse/` 中已有该 wheel，可直接从 `uv sync --locked` 开始。若同版本的旧 wheel 校验失败，请用指定提交重新构建。
 
 ```sh
 export SOURCE_DATE_EPOCH=315532800
@@ -100,7 +100,7 @@ ghrah env deploy
 
 ## 从本地源码更新开发源
 
-在 Linux x86_64 GNU 下使用支持开发修订的 mei 和工具链，设置 `GHRAH_REPO_BUILDER` 指向带 `scripts/repo_derive.py` 的受信发行仓。当前锁定的旧 mei wheel 缺少这项能力。要直接试用源码，可在独立 Python 3.15 环境安装两仓，例如在工具链仓根执行 `uv pip install --no-sources ../mei .`。准备好配方所需的原生工具、离线缓存和官方 MXC 执行器。
+按[从源码安装工具链用于开发](#从源码安装工具链用于开发)安装的 mei 已支持开发修订。在 Linux x86_64 GNU 下激活工具链虚拟环境，设置 `GHRAH_REPO_BUILDER` 指向包含 `scripts/repo_derive.py` 的受信发行仓。准备好配方所需的原生工具、离线缓存和官方 MXC 执行器。
 
 以下示例使用已经通过 `ghrah repo create` 或 `mei source add-directory` 登记的独立开发源 `settings`。先预览，只发布设置页面时去掉第二个 `--package`。
 
