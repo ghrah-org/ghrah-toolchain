@@ -315,7 +315,7 @@ def test_aliases_use_same_handler(canonical, alias):
     "args",
     [
         ["dev"],
-        ["ability"],
+        ["ability", "install"],
         ["check"],
         ["metadata", "--manifest-path", "ghrah.toml"],
         ["build", "--out", "dist"],

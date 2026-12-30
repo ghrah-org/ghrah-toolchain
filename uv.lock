@@ -30,10 +30,29 @@ wheels = [
 ]
 
 [[package]]
+name = "ghrah-ability-format"
+version = "0.3.0a0"
+source = { path = "wheelhouse/ghrah_ability_format-0.3.0a0-py3-none-any.whl" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "pyyaml" },
+]
+wheels = [
+    { filename = "ghrah_ability_format-0.3.0a0-py3-none-any.whl", hash = "sha256:6eba7d7ce2aa49f5a31c192b4641bcf25dd219459b217d04a37b9e836df50af5" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pydantic", specifier = ">=2.14,<3" },
+    { name = "pyyaml", specifier = ">=6.0.3,<7" },
+]
+
+[[package]]
 name = "ghrah-toolchain"
-version = "0.3.0a7"
+version = "0.3.0a8"
 source = { editable = "." }
 dependencies = [
+    { name = "ghrah-ability-format" },
     { name = "jsonschema" },
     { name = "mei" },
     { name = "packaging" },
@@ -51,6 +70,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "ghrah-ability-format", path = "wheelhouse/ghrah_ability_format-0.3.0a0-py3-none-any.whl" },
     { name = "jsonschema", specifier = ">=4.26" },
     { name = "mei", path = "wheelhouse/mei-0.1.0a4-py3-none-any.whl" },
     { name = "packaging", specifier = ">=26.3" },

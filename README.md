@@ -1,8 +1,8 @@
 # ghrah-toolchain
 
-工具链提供 `ghrah` 命令，用于校验组件、服务和发行版清单，构建发布目录，以及管理具名实例。一次安装得到一个独立的版本目录，称为安装代。每个实例的 `current` 指向当前选用的安装代。
+工具链提供 `ghrah` 命令，用于离线制作外部能力包，校验组件、服务和发行版清单，构建发布目录，以及管理具名实例。一次安装得到一个独立的版本目录，称为安装代。每个实例的 `current` 指向当前选用的安装代。
 
-`main` 面向 ghrah v0.3。维护 v0.2 的工作区、`dev`、`ability` 和旧版容器部署请使用 `maint/v0.2`。两条线的命令同名，并行使用时请分别安装工具，使用独立的 `GHRAH_HOME`。旧实例请用原工具链停机，新版请用新实例名安装。
+`main` 面向 ghrah v0.3。维护 v0.2 的工作区、`dev`、已安装能力包和旧版容器部署请使用 `maint/v0.2`。两条线的命令同名，并行使用时请分别安装工具，使用独立的 `GHRAH_HOME`。旧实例请用原工具链停机，新版请用新实例名安装。
 
 **运行边界**
 
@@ -15,18 +15,63 @@
 
 新安装代在依赖校验通过后、Init 预检前，使用目标虚拟环境的解释器预编译服务及依赖。字节码按源文件内容校验，移除暂存路径。编译失败会中止安装或更新，原安装代保持不变。预览、启动和复用已有安装代不补编译。
 
+## 离线生成和检查能力包
+
+从 `0.3.0a8` 开始，使用安装好的 `ghrah` 从能力包根目录生成 `ability.yaml`。仅需 Python 3.15 和工具链配套依赖。命令不读取实例配置，不导入包内 Python，不要求安装 Core、Kernel、模型或操作依赖。旧命令中的 `--python <实例解释器>` 请直接删除。
+
+已有带身份的清单、`operations/*.py` 或 `skills/<名称>/SKILL.md` 时，先在本地生成，再核对变更。显式生成会规范化 YAML，可能移除注释。生成结果通过校验后才会原子替换原清单，字节相同时跳过写入。
+
+```sh
+ghrah ability build ability/ghrah-workbench.pint-units
+ghrah ability build ability/ghrah-workbench.pint-units --check
+```
+
+夜间任务和 CI 只运行第二条。先运行生成会掩盖过期清单。`--check` 重新推导成员，不写源树，忽略映射顺序与排版，保留列表顺序和字段类型差异。比如将输入由整数改为字符串会报告 `members[0].data.input_schema.properties.metres.type`。检查过代码后再显式生成，提交更新的清单。成功返回 0，校验或读写失败返回 1，用法错误返回 2。诊断写入标准错误。
+
+- 清单缺失时，生成可从 `demo.units` 这样的目录名取得身份，初始版本为 `0.1.0`。有明确版本时先写 `identity`、`title`、`description`。可重建的 v1 清单在生成时升为 v2。
+- 操作使用静态可读的 `Input`、`Output` 模型并设置 `model_config = ConfigDict(extra="forbid")`。复杂模型可提供字面量 `INPUT_SCHEMA` 或 `OUTPUT_SCHEMA`。可推导时两者须一致。仅能校验显式索引时会打印提示。
+- 裸 Skill 可直接归档。要生成清单，先整理到 `skills/<名称>/SKILL.md`。MCP 包的两个命令均只检查单文件服务声明，不改写，也不连接服务。
+- 检查通过只说明清单与可推导声明一致，不能证明运行依赖已安装、操作已获授权或代码可执行。修改操作实现和 Skill 正文也可能保持清单不变。
+
+### 使用 Linux 离线安装包
+
+在已准备 CPython 3.15.2 和 uv 的 Linux x86_64 主机上，核对交付包摘要并解压，在解压目录运行。虚拟环境应放在能力源码目录之外。之后可从任意目录用该环境的 `bin/ghrah`。
+
+```sh
+sha256sum -c SHA256SUMS
+uv venv --offline --python 3.15.2 .venv
+uv pip install --offline --python .venv/bin/python --no-index --require-hashes \
+  --find-links wheels -r requirements.txt
+uv pip check --python .venv/bin/python
+.venv/bin/ghrah --version
+.venv/bin/ghrah ability build --help
+```
+
 ## 从源码安装工具链用于开发
 
-工具链 `0.3.0a7` 使用 `mei==0.1.0a4`。`uv.lock` 按摘要锁定了从 [mei 提交 2041573](https://github.com/ghrah-org/mei/commit/20415736bfed735668ad2c81c2097bc8571ab3f8) 构建的 wheel。将 `MEI_REPO` 设为该提交的干净检出目录的绝对路径，在工具链仓库根目录运行以下命令。如果 `wheelhouse/` 中已有该 wheel，可直接从 `uv sync --locked` 开始。若同版本的旧 wheel 校验失败，请用指定提交重新构建。
+`uv.lock` 按摘要锁定 `mei==0.1.0a4` 和 `ghrah-ability-format==0.3.0a0`。将配套 wheel 放入本仓 `wheelhouse/`，文件名见 [pyproject.toml](pyproject.toml)。这两个输入不随源码提交。已有同批 wheel 和本机依赖缓存时，从 `uv sync --offline --locked` 开始即可。
+
+需要自行重建时，将 `MEI_REPO` 指向 [mei 提交 2041573](https://github.com/ghrah-org/mei/commit/20415736bfed735668ad2c81c2097bc8571ab3f8) 的干净检出，`CORE_REPO` 指向 ghrah-core 提交 `9fbc8c16b9f22cb2776ad7704d18b3ad636e80f6` 的干净检出。提前准备所需的 uv 构建缓存。仅构建输入时使用这两个路径，安装后的命令不查找源码仓。
 
 ```sh
 export SOURCE_DATE_EPOCH=315532800
-uv build --no-sources --wheel --build-constraints "$MEI_REPO/uv-build-constraints.txt" --out-dir wheelhouse "$MEI_REPO"
-uv sync --locked
-uv run --locked ghrah distro assemble --help
+uv build --offline --no-sources --wheel --build-constraints "$MEI_REPO/uv-build-constraints.txt" --out-dir wheelhouse "$MEI_REPO"
+python3.15 -I -B "$CORE_REPO/tools/build_ability_format.py" --out build/author
+cp build/author/ghrah_ability_format-*.whl wheelhouse/
+uv sync --offline --locked
+.venv/bin/ghrah ability build --help
+.venv/bin/ghrah distro assemble --help
 ```
 
-离线交付时一并提供两个 wheel 和导出的锁定依赖。以下示例在 Linux 的独立安装域中运行，后续命令沿用同一个环境变量。
+离线交付时，用下面的命令构建 Toolchain wheel 并导出其余依赖。连同上述两份输入共三份项目 wheel，另备目标平台与导出锁匹配的所有第三方 wheel。对项目 wheel 也记录版本和 SHA-256，合并成离线安装清单。保留既有安装环境可供回退。
+
+```sh
+uv build --offline --no-sources --wheel --build-constraints uv-build-constraints.txt --out-dir dist
+uv export --offline --locked --no-dev --no-emit-project --no-emit-package mei \
+  --no-emit-package ghrah-ability-format --no-header --no-annotate > dist/dependencies.txt
+```
+
+下面的实例命令在 Linux 的独立安装域中运行，后续命令沿用同一个环境变量。
 
 ```sh
 export GHRAH_HOME="$HOME/.ghrah-v03"

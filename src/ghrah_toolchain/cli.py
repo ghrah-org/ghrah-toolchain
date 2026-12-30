@@ -573,10 +573,12 @@ def _build_parser() -> argparse.ArgumentParser:
         )
         manifest.set_defaults(func=mei_cli.execute, mei_action=command)
 
+    from ghrah_toolchain.commands.ability import register_ability
     from ghrah_toolchain.commands.environment import register_environment
     from ghrah_toolchain.commands.repo import register_repo
     from ghrah_toolchain.commands.user import register_user_commands
 
+    register_ability(subparsers)
     register_repo(subparsers)
     register_environment(subparsers)
 
@@ -662,7 +664,7 @@ def main(argv: list[str] | None = None) -> int:
 
             verify_contract()
         # 显式 config 命令不依赖已有偏好，错误配置仍能逐键修正。
-        if args.command != "env" and getattr(args, "config_action", None) is None:
+        if args.command not in {"env", "ability"} and getattr(args, "config_action", None) is None:
             from ghrah_toolchain.user_config import config_view
 
             preferences = config_view()
