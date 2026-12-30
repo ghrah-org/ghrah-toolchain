@@ -27,12 +27,12 @@ from = "main/wheels/*.whl"
 to = "lib/ghrah-toolchain/"
 
 [packages.ghrah-toolchain]
-version = "0.3.0-alpha.9"
+version = "0.3.0-alpha.10"
 revision = 1
 summary = "ghrah 发行版装配和实例管理命令"
 license = "Apache-2.0"
 maintainers = ["ghrah"]
-requires = [{ id = "mei", version = "=0.1.0-alpha.4", revision = 1 }]
+requires = [{ id = "mei", version = "=0.1.0-alpha.5", revision = 1 }]
 files = [
     { path = "lib/ghrah-toolchain/*.whl", name = "wheel", format = "wheel" },
 ]

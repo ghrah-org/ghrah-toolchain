@@ -17,7 +17,7 @@
 
 ## 从源码制作可导入的能力包
 
-`0.3.0a9` 提供完整的离线作者命令。在空工作目录执行以下命令，可以创建一个含单位换算操作和使用说明的混合能力包。
+`0.3.0a10` 提供完整的离线作者命令。在空工作目录执行以下命令，可以创建一个含单位换算操作和使用说明的混合能力包。
 
 ```sh
 ghrah ability init demo.units --template mixed
@@ -76,7 +76,7 @@ uv pip check --python .venv/bin/python
 
 ## 从源码安装工具链用于开发
 
-`uv.lock` 按摘要锁定 `mei==0.1.0a4` 和 `ghrah-ability-format==0.3.0a0`。将配套 wheel 放入本仓 `wheelhouse/`，文件名见 [pyproject.toml](pyproject.toml)。这两个输入不随源码提交。已有同批 wheel 和本机依赖缓存时，从 `uv sync --offline --locked` 开始即可。
+`uv.lock` 按摘要锁定 `mei==0.1.0a5` 和 `ghrah-ability-format==0.3.0a0`。将配套 wheel 放入本仓 `wheelhouse/`，文件名见 [pyproject.toml](pyproject.toml)。这两个输入不随源码提交。已有同批 wheel 和本机依赖缓存时，从 `uv sync --offline --locked` 开始即可。
 
 需要自行重建时，将 `MEI_REPO` 指向 [mei 提交 2041573](https://github.com/ghrah-org/mei/commit/20415736bfed735668ad2c81c2097bc8571ab3f8) 的干净检出，`CORE_REPO` 指向 ghrah-core 提交 `9fbc8c16b9f22cb2776ad7704d18b3ad636e80f6` 的干净检出。提前准备所需的 uv 构建缓存。仅构建输入时使用这两个路径，安装后的命令不查找源码仓。
 

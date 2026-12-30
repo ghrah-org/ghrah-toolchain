@@ -26,7 +26,7 @@
 
 ## 验证独立交付
 
-开发和离线安装均使用 `mei==0.1.0a4` 的 wheel。按 [开发说明](../README.md) 准备本地 wheel 并执行 `uv sync --locked`。Schema 3 发行版通过 `ghrah distro assemble` 从已安装快照生成。
+开发和离线安装均使用 `mei==0.1.0a5` 的 wheel。按 [开发说明](../README.md) 准备本地 wheel 并执行 `uv sync --locked`。Schema 3 发行版通过 `ghrah distro assemble` 从已安装快照生成。
 
 ## 安装与恢复边界
 
@@ -157,3 +157,7 @@ ghrah distro local-update local --operation desk-01 --recover --json
 * 指针已切换时，恢复操作核对两代身份及真实数据根。若候选已开始启动，还会检查两代写入程序和实际数据库。通过后恢复旧程序，重新启动并检查服务，返回 `restored`。恢复不会用旧快照覆盖当前数据。若中断在 `restoring`，用同一操作号再次请求恢复。
 * 无法确认数据兼容时保留两代、现有数据和快照，返回非零状态。用原操作号查询 `manual` 原因。请在独立副本核实兼容性，排除问题后重试恢复。若决定修复候选并再次验收，应显式用 `ghrah distro start local --version 候选代号`，随后按正常流程核对业务并确认。
 * 操作结束后不能用同一操作号逆转已经确认的结果。操作未结束时，其他安装、换代和 `start --ref last-good` 均不能绕过恢复检查。
+
+### 系统设置模块
+
+选择提供 `module-catalog` 路由的 `system-settings` 后，普通版和受管版均须为根应用选择 `settings` 绑定。每个直接子服务选择自身 Web 资源，必需成员包含 `settings-module.json` 及该特性的入口 JS。布局可写 `placement = { parent = "system-settings", slot = "auto" }`。mei 校验实际包、服务身份、描述、视图与父槽。生成计划时再次核对描述及挂载集合，将结果写入根应用的 `settings_module_catalog`。手工写入、覆盖或投影该字段会被拒绝。未激活的新包不影响运行中的目录。
