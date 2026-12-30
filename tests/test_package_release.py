@@ -118,3 +118,21 @@ def test_package_bootstrap_uses_locked_role_and_disallows_rolling():
         ranges(["ghrah-kernel-rs@>=0.1.0"], plan)
     with pytest.raises(MeiError, match="数据"):
         check_package_rollback(plan, {"schema": 3})
+
+
+def test_python_profile_preserves_required_abi():
+    from ghrah_toolchain.package_release import _profile_target
+
+    target = "linux-x86_64"
+    members = [{"target": target}]
+    plan = {
+        "schema": 3,
+        "target": target,
+        "assembly": {"snapshot_target": target + "-gnu", "lock": {"members": members}},
+    }
+    assert _profile_target(plan) == target
+    members.append({"target": target + "-gnu"})
+    assert _profile_target(plan) == target + "-gnu"
+    members.append({"target": target + "-musl"})
+    with pytest.raises(MeiError, match="快照平台"):
+        _profile_target(plan)

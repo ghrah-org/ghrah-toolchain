@@ -222,6 +222,20 @@ def verify_release_inputs(root: Path, plan: dict) -> bytes:
     return raw
 
 
+def _profile_target(plan: dict) -> str:
+    """Python 内核也能使用限定 ABI 的程序，组合包须能解析其全部成员。"""
+    assembly = plan["assembly"]
+    members = assembly["lock"]["members"]
+    if plan["schema"] == 3 and all(
+        not incompatibility(pin["target"], plan["target"]) for pin in members
+    ):
+        return plan["target"]
+    target = assembly["snapshot_target"]
+    if any(incompatibility(pin["target"], target) for pin in members):
+        raise BuildError("组合成员与安装快照平台不符")
+    return target
+
+
 def pack_profile(
     root: Path, out: Path, plan: dict, revision: int, *, development_revision: int | None = None
 ) -> dict:
@@ -265,7 +279,7 @@ def pack_profile(
     recipe = {
         "kind": "packaging",
         "schema": 3,
-        "targets": [assembly["snapshot_target"] if plan["schema"] == 4 else plan["target"]],
+        "targets": [_profile_target(plan)],
         "packages": {profile: package},
         "stage": [{"from": "recipe/" + name, "to": name} for name, _, _ in files],
     }
