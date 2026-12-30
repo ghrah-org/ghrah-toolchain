@@ -15,6 +15,33 @@
 
 新安装代在依赖校验通过后、Init 预检前，使用目标虚拟环境的解释器预编译服务及依赖。字节码按源文件内容校验，移除暂存路径。编译失败会中止安装或更新，原安装代保持不变。预览、启动和复用已有安装代不补编译。
 
+## 从源码制作可导入的能力包
+
+`0.3.0a9` 提供完整的离线作者命令。在空工作目录执行以下命令，可以创建一个含单位换算操作和使用说明的混合能力包。
+
+```sh
+ghrah ability init demo.units --template mixed
+ghrah ability build demo.units
+ghrah ability build demo.units --check
+ghrah ability pack demo.units --output demo.units-1.0.0.zip
+ghrah ability verify demo.units-1.0.0.zip
+```
+
+初始化会生成可直接检查的 v2 清单。修改源码后重新运行 `build`。将验证过的 ZIP 交给九夏的能力包导入入口。核对接收文件时用 `zip_digest`，核对安装回执时用 `package_digest`。实际安装摘要保留导入后的清单字节，注释或排版也可能影响它。重复安装同一版本时应保留相同内容，发布改动请提高 `identity.version` 后重新生成和打包。
+
+| 输入 | 用法与检查范围 |
+| --- | --- |
+| Skill | `ghrah ability init demo.guide` 默认生成说明与参考资料。授权后 Agent 可读取 |
+| 混合 | `--template mixed` 生成 `operations/convert.py` 与 `skills/unit-guide/SKILL.md`。Python 操作还需目标系统核准执行摘要并完成授权与绑定 |
+| MCP | `ghrah ability init mcp.demo --template mcp` 只写一个引用 `demo` 的声明文件。连接地址和密钥由目标系统管理。发现前无成员数和运行快照摘要 |
+| 裸 Skill | 根目录仅含 `SKILL.md` 和可选的 `references/`、`assets/`、`scripts/`，可以直接打包。保留裸布局，导入身份由 ZIP 文件名推导，改名后须重新核对 |
+
+`init` 接受新目录或空目录，拒绝覆盖现有文件。原生包名可用小写字母开头的名称或 `命名空间.名称`。模板初始版本为 `1.0.0`。
+
+`pack` 要求文件名以 `.zip` 结尾，输出位于源目录之外且尚不存在。它从临时副本检查清单，打包声明入口、`operations/_*.py` 辅助模块、Skill 与随附资源。常见版本库、缓存、虚拟环境和构建目录会跳过。未知文件、安装锁、链接或疑似凭据文件会阻止交付。路径检查无法发现写在正文和源码里的密钥，交付前请审查输出的文件清单及其内容。
+
+打包使用不压缩的 ZIP，固定文件顺序、时间与权限，按导入规则规范化文本。交付前逐文件回读比对，通过后用同一文件系统的硬链接发布，文件系统需支持硬链接。ZIP 上传上限为 256 MiB。`verify` 同时检查路径、解压预算、定义、资源及可推导的源码，拒绝过期清单。它不安装、不发现 MCP 工具、不检验执行许可，也不证明包来源可信。
+
 ## 离线生成和检查能力包
 
 从 `0.3.0a8` 开始，使用安装好的 `ghrah` 从能力包根目录生成 `ability.yaml`。仅需 Python 3.15 和工具链配套依赖。命令不读取实例配置，不导入包内 Python，不要求安装 Core、Kernel、模型或操作依赖。旧命令中的 `--python <实例解释器>` 请直接删除。
@@ -44,7 +71,7 @@ uv pip install --offline --python .venv/bin/python --no-index --require-hashes \
   --find-links wheels -r requirements.txt
 uv pip check --python .venv/bin/python
 .venv/bin/ghrah --version
-.venv/bin/ghrah ability build --help
+.venv/bin/ghrah ability --help
 ```
 
 ## 从源码安装工具链用于开发

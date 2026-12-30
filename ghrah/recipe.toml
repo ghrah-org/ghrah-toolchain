@@ -27,7 +27,7 @@ from = "main/wheels/*.whl"
 to = "lib/ghrah-toolchain/"
 
 [packages.ghrah-toolchain]
-version = "0.3.0-alpha.8"
+version = "0.3.0-alpha.9"
 revision = 1
 summary = "ghrah 发行版装配和实例管理命令"
 license = "Apache-2.0"
