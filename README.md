@@ -127,6 +127,21 @@ uv run --locked mei add ghrah text-editor -s --index "$MEI_HOME/repos/linux"
 
 已安装支持开发修订的管理工具及构建依赖时，也可直接执行 `ghrah env init --from-github --builder /path/to/ghrah`。它会按发行仓脚本验签 GitHub 主线、预热当前开发环境的 uv 与 pnpm 缓存、构建本地源，并保留同一批运行依赖用于安装。该入口与手动提供 `--from-repo`、`--wheels` 互斥。已完成初始化时不会拉取新主线或重置桌面。
 
+## 从已登记的签名源建立开发桌面
+
+Linux x86_64 GNU 上，先用配套的 mei 登记提供开发清单的远程 unstable 源。公钥和引导工具要通过可信途径单独核实。仅私网明文传输需要在登记时明确授权 HTTP。使用发布方给出的完整组合摘要，开发资料、运行归档、离线 wheel 和设置页构建缓存都从同一源取得。
+
+```sh
+ghrah env init --env lan-trial --from-source lan --profile-sha256 "$PROFILE" --json
+ghrah env start --env lan-trial --json
+# 从初始化结果读取 settings_commit，检出对应的设置仓并完成修改
+ghrah env deploy --env lan-trial --component ./ghrah-agentconf-client --package agentconf-settings-web --dry-run
+ghrah env deploy --env lan-trial --component ./ghrah-agentconf-client --package agentconf-settings-web --json
+ghrah env stop --env lan-trial
+```
+
+默认使用引导工具安装目录下的 `share/ghrah/builder`，也可用 `--builder` 指定已审核的发行脚本。仅接受当前有效清单列出的组合，下载期间渠道变化会中止导入。已部署的桌面可离线启动。要试用另一基线，另取环境名。开发修订保存在本地。
+
 ## 从本地源初始化持久开发桌面
 
 使用带有 `env` 子命令的工具链、Linux x86_64 GNU 和 uv。准备受信任的本地累计目录源及其对应的运行依赖 wheel 目录。在工具链源码仓内可将下列命令中的 `ghrah` 换成 `.venv/bin/ghrah`。

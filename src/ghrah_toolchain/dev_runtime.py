@@ -37,6 +37,16 @@ _BINDINGS = {
 }
 
 
+def _bindings(doc: dict) -> dict:
+    # 项目与小九都通过受管模板发起模型调用，工作进程也需要同一份实例数据库。
+    if "project_agents" not in doc:
+        return _BINDINGS
+    template = doc["project_agents"].get("template")
+    if not template or template not in doc.get("templates", {}) or template in doc["services"]:
+        raise LayoutError("试验组合缺少独立的 Agent 模板")
+    return {**_BINDINGS, template: {"agentconf_db_path": DATABASE}}
+
+
 def _protected(env: DevEnvironment) -> list[str]:
     # 本机专用声明。工作区单独保留目录身份，应用数据和快照均不可挂载。
     paths = _daily_roots() | {
@@ -73,7 +83,7 @@ def _trial_layout(raw: str, env: DevEnvironment) -> str:
         raise LayoutError("无效的工作区保护路径")
     subject["workspace_protected_roots"] = list(dict.fromkeys([*protected, *_protected(env)]))
     projections = doc.setdefault("projections", {})
-    for service, fields in _BINDINGS.items():
+    for service, fields in _bindings(doc).items():
         rules = projections.setdefault(service, {})
         for field, path in fields.items():
             if field in settings.get(service, {}):
@@ -222,8 +232,8 @@ def _check_plan(env: DevEnvironment, release: Path) -> dict:
         protected = services["subject"]["settings"]["workspace_protected_roots"]
         if not set(_protected(env)) <= set(protected):
             raise ValueError
-        for key, fields in _BINDINGS.items():
-            service = services[key]
+        for key, fields in _bindings(plan).items():
+            service = services[key] if key in services else plan["templates"][key]
             for field, value in fields.items():
                 base = "instance" if field == "workspace_root" else "data"
                 rules = [p for p in service["projections"] if p["to"] == "/" + field]
