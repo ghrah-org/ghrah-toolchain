@@ -24,6 +24,12 @@ WINDOWS = "windows-x86_64"
 LINUX = "linux-x86_64-gnu"
 
 
+def add_executor_options(cmd):
+    options = cmd.add_mutually_exclusive_group()
+    options.add_argument("--lxc-exec", type=Path, help="Linux 官方 MXC 执行器绝对路径")
+    options.add_argument("--wxc-exec", type=Path, help="Windows 官方 MXC 执行器绝对路径")
+
+
 def register_repo(commands):
     """登记软件源管理入口。"""
     group = commands.add_parser("repo", help="管理九夏软件包仓库")
@@ -61,7 +67,7 @@ def register_repo(commands):
     cmd.add_argument("--base", help="要求当前默认组合匹配这个完整 SHA-256")
     cmd.add_argument("--dry-run", action="store_true", help="只预览配方和拟分配序号，不制包或写源")
     cmd.add_argument("--builder", type=Path, help="受信发行仓根，默认 GHRAH_REPO_BUILDER")
-    cmd.add_argument("--lxc-exec", type=Path, help="MXC 执行器绝对路径，默认从 PATH 查找")
+    add_executor_options(cmd)
     cmd.add_argument("--json", action="store_true")
     cmd.set_defaults(func=derive)
 
@@ -306,6 +312,7 @@ def derive_local(
     base: str | None,
     lxc_exec: Path | None,
     dry_run: bool,
+    wxc_exec: Path | None = None,
     trial_env: dict[str, str] | None = None,
 ) -> dict:
     """交给受信发行仓制包与提交，沿用本次命令实际加载的 mei 和工具链。"""
@@ -319,6 +326,8 @@ def derive_local(
 
     command = [
         sys.executable,
+        "-X",
+        "utf8",
         "-s",
         "-P",
         "-B",
@@ -334,8 +343,14 @@ def derive_local(
         command.extend(["--package", name])
     if base is not None:
         command.extend(["--base", base])
-    if lxc_exec is not None:
-        command.extend(["--lxc-exec", str(lxc_exec)])
+    for option, executor, target in (
+        ("--lxc-exec", lxc_exec, LINUX),
+        ("--wxc-exec", wxc_exec, WINDOWS),
+    ):
+        if executor is not None:
+            if execution_target() != target or not executor.is_absolute():
+                raise ToolchainError(f"{option} 需要 {target} 本机执行器的绝对路径")
+            command.extend([option, str(executor)])
     if dry_run:
         command.append("--dry-run")
     modules = [Path(m.__file__).resolve().parents[1] for m in (mei, ghrah_toolchain)]
@@ -343,7 +358,9 @@ def derive_local(
         os.environ if trial_env is None else trial_env,
         PYTHONPATH=os.pathsep.join(map(str, modules)),
     )
-    proc = subprocess.run(command, cwd=script.parents[1], env=env, capture_output=True, text=True)
+    proc = subprocess.run(
+        command, cwd=script.parents[1], env=env, capture_output=True, encoding="utf-8"
+    )
     if proc.returncode:
         raise ToolchainError(proc.stderr.strip() or f"派生失败，退出码 {proc.returncode}")
     try:
@@ -363,6 +380,7 @@ def derive(args) -> int:
         args.package,
         base=args.base,
         lxc_exec=args.lxc_exec,
+        wxc_exec=args.wxc_exec,
         dry_run=args.dry_run,
     )
     from mei.entity.revision import revision_text

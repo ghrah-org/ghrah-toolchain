@@ -119,3 +119,133 @@ def test_installed_root_ahead_of_desktop():
     assert dev_deploy._matches(assembly, pins, 2)
     assert not dev_deploy._matches(assembly, pins, 3)
     assert not dev_deploy._matches(assembly, dict(pins, web={"id": "web", "sha256": "old"}), 2)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["env", "publish"], ["env", "deploy"], ["repo", "derive", "project", "--component", "."]],
+)
+def test_exclusive_executors(command, tmp_path):
+    parser = _build_parser()
+    selected = [*command, "--wxc-exec", str(tmp_path)]
+    assert parser.parse_args(selected).wxc_exec == tmp_path
+    with pytest.raises(SystemExit):
+        parser.parse_args([*selected, "--lxc-exec", str(tmp_path)])
+
+
+@pytest.fixture
+def interrupted(tmp_path):
+    from uuid import uuid4
+
+    from ghrah_toolchain import dev_switch
+
+    env = SimpleNamespace(root=tmp_path, id=uuid4(), project_source=tmp_path)
+    intent = dict(
+        previous="plan-" + "1" * 20,
+        candidate="plan-" + "2" * 20,
+        profile_sha256=PROFILE,
+        running=True,
+    )
+    assert dev_switch.pending(env) is None
+    dev_switch.record(env, intent)
+    return env, dev_switch.pending(env)
+
+
+def test_switch_intent_bound_to_environment_and_generation(interrupted):
+    from uuid import uuid4
+
+    from ghrah_toolchain import dev_switch
+
+    env, intent = interrupted
+    for field, value in (
+        ("previous", "../daily"),
+        ("candidate", intent["previous"]),
+        ("profile_sha256", ""),
+        ("running", 1),
+    ):
+        dev_switch.record(env, dict(intent, **{field: value}))
+        with pytest.raises(LayoutError, match="切换记录"):
+            dev_switch.pending(env)
+    dev_switch.record(env, intent)
+    env.id = uuid4()
+    with pytest.raises(LayoutError, match="切换记录"):
+        dev_switch.pending(env)
+
+
+def test_interrupted_after_switch_resumes_start_only(interrupted, monkeypatch):
+    from ghrah_toolchain import dev_switch
+
+    env, intent = interrupted
+
+    def prepare(env, **kw):
+        assert kw["expected"] == PROFILE
+        return dict(status="unchanged")
+
+    calls = []
+    state = dict(state="stopped", generation=intent["candidate"])
+    monkeypatch.setattr(dev_deploy, "prepare_update", prepare)
+    monkeypatch.setattr(environment, "_status", lambda env: state)
+    monkeypatch.setattr(environment, "_start", lambda env, state: calls.append("start") or state)
+    args = _build_parser().parse_args(["env", "update", "--dry-run"])
+    environment._deploy(env, args, state, intent)
+    assert dev_switch.pending(env) == intent and not calls
+    args.dry_run = False
+    args.profile_sha256 = "a" * 64
+    with pytest.raises(LayoutError, match="切换记录"):
+        environment._deploy(env, args, state, intent)
+    args.profile_sha256 = PROFILE
+    environment._deploy(env, args, state, intent)
+    assert calls == ["start"] and dev_switch.pending(env) is None
+
+
+def test_publish_fix_after_rollback_requires_live_previous(interrupted, monkeypatch):
+    from ghrah_toolchain import dev_switch
+
+    env, intent = interrupted
+    state = dict(state="stopped", generation=intent["previous"])
+    args = _build_parser().parse_args(["env", "publish"])
+    with pytest.raises(LayoutError, match="先续办"):
+        environment._deploy(env, args, state, intent)
+    state.update(state="running", desktop="url")
+    receipt = dict(profile=dict(sha256="a" * 64))
+    monkeypatch.setattr(dev_deploy, "publish", lambda *a, **kw: receipt)
+    args.dry_run = True
+    environment._deploy(env, args, state, intent)
+    assert dev_switch.pending(env) == intent
+    args.dry_run = False
+    environment._deploy(env, args, state, intent)
+    assert dev_switch.pending(env) is None
+
+
+def test_recover_missing_link_checks_boot_and_plan(interrupted, monkeypatch):
+    from ghrah_toolchain import dev_switch
+
+    env, intent = interrupted
+    env.ghrah_home = env.root
+    env.trial = SimpleNamespace(
+        root=env.root, current=env.root / "current", generations=env.root / "generations"
+    )
+    calls = []
+    monkeypatch.setattr(dev_switch, "assert_instance_stopped", lambda root: None)
+    monkeypatch.setattr(dev_switch.update_journal, "require_idle", lambda trial: None)
+    boot = SimpleNamespace(default="daily/" + intent["previous"])
+    monkeypatch.setattr(dev_switch, "BootToml", SimpleNamespace(load=lambda home: boot))
+    monkeypatch.setattr(dev_switch, "repoint_current", lambda root, name: calls.append(name))
+    with pytest.raises(LayoutError, match="拒绝覆盖"):
+        dev_switch.recover_link(env, intent)
+    boot.default = "trial/" + intent["previous"]
+    info = SimpleNamespace(runtime_plan_sha256="a" * 64, pins_sha256="b" * 64)
+    monkeypatch.setattr(dev_switch, "require_formal_generation", lambda tree: info)
+    monkeypatch.setattr(dev_switch, "_check_plan", lambda *args: dict(source_commit="c" * 40))
+    with pytest.raises(LayoutError, match="原代"):
+        dev_switch.recover_link(env, intent)
+    assert not calls
+    intent["previous"] = dev_switch.generation_spec(
+        dict(source_commit="c" * 40), info.runtime_plan_sha256, info.pins_sha256
+    ).gen_id()
+    boot.default = "trial/" + intent["previous"]
+    dev_switch.recover_link(env, intent)
+    assert calls == [intent["previous"]]
+    env.trial.current.mkdir()
+    with pytest.raises(LayoutError, match="拒绝覆盖"):
+        dev_switch.recover_link(env, intent)

@@ -153,3 +153,25 @@ def test_cross_repo_cli_requires_two_named_directories(registered, monkeypatch, 
         assert calls[-1]["baseline_index"] == registered.parent / "other"
         assert calls[-1]["return_to_release"] is bool(extra)
         assert calls[-1]["operation"] is None
+
+
+def test_windows_executor_forwarded_only_on_matching_host(tmp_path, monkeypatch):
+    script = tmp_path / "发行 仓/scripts/repo_derive.py"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+        "import sys,json\n"
+        "print(json.dumps(dict(kind='ghrah-repo-derive',schema=1,status='planned',argv=sys.argv),"
+        " ensure_ascii=False))"
+    )
+    exe = tmp_path / "工具 目录/wxc-exec.exe"
+    opts = dict(base=None, lxc_exec=None, wxc_exec=exe, dry_run=True)
+    monkeypatch.setattr(repo, "execution_target", lambda: repo.WINDOWS)
+    report = repo.derive_local(tmp_path, script, tmp_path, [], **opts)
+    assert report["argv"][-3:] == ["--wxc-exec", str(exe), "--dry-run"]
+    with pytest.raises(ToolchainError, match="绝对路径"):
+        repo.derive_local(
+            tmp_path, script, tmp_path, [], **dict(opts, wxc_exec=exe.relative_to(tmp_path))
+        )
+    monkeypatch.setattr(repo, "execution_target", lambda: repo.LINUX)
+    with pytest.raises(ToolchainError, match="本机"):
+        repo.derive_local(tmp_path, script, tmp_path, [], **opts)

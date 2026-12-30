@@ -13,7 +13,14 @@ from ghrah_toolchain.commands.repo import derive_local
 from ghrah_toolchain.dev_environment import DevEnvironment, _ordinary
 from ghrah_toolchain.dev_init import _lock, _verify
 from ghrah_toolchain.dev_operation import child_env, mei_command, resolve_operation
-from ghrah_toolchain.dev_runtime import _candidate, _check_plan, _release, assemble_trial, run_trial
+from ghrah_toolchain.dev_runtime import (
+    _candidate,
+    _check_data,
+    _check_plan,
+    _release,
+    assemble_trial,
+    run_trial,
+)
 from ghrah_toolchain.errors import LayoutError
 from ghrah_toolchain.runtime_ref import RuntimeRefManager
 
@@ -25,17 +32,27 @@ def publish(
     builder: str | None,
     packages: list[str],
     lxc_exec: Path | None,
+    wxc_exec: Path | None = None,
     dry_run: bool,
 ) -> dict:
     """按环境登记选择唯一的目录源，直接复用 repo derive 的制包与回执校验。"""
     op = resolve_operation(env, "derive", builder=builder, component=component)
+    _check_data(env)
     process = child_env(op, os.environ)
-    tools = env.tools / "bin"
+    windows = env.target == "windows-x86_64"
+    tools = env.tools / ("Scripts" if windows else "bin")
     _ordinary(tools)
+    if windows and wxc_exec is None:
+        wxc_exec = tools / "wxc-exec.exe"
+        _ordinary(wxc_exec, file=True)
     process["PATH"] = os.pathsep.join(
         [str(tools), str(Path(sys.executable).resolve().parent), process.get("PATH", os.defpath)]
     )
-    for path in (env.cache_root / "pnpm/store", env.cache_root / "pnpm/package-manager-store"):
+    for path in (
+        env.cache_root / "pnpm/store",
+        env.cache_root / "pnpm/package-manager-store",
+        env.cache_root / "pnpm/meta",
+    ):
         _ordinary(path)
     return derive_local(
         env.project_source,
@@ -44,6 +61,7 @@ def publish(
         packages,
         base=None,
         lxc_exec=lxc_exec,
+        wxc_exec=wxc_exec,
         dry_run=dry_run,
         trial_env=process,
     )
@@ -63,12 +81,11 @@ def prepare_update(
     env: DevEnvironment,
     *,
     expected: str | None,
+    resume: dict | None = None,
     dry_run: bool,
 ) -> dict:
     """在共享源锁内选版、同步和提交，确保并发发布不能改变本次的升级目标。"""
     resolve_operation(env, "update")
-    current = RuntimeRefManager(root=env.ghrah_home).resolve("trial")
-    assembly = _check_plan(env, current.path)["assembly"]
     with _lock(env.project_source, shared=True):
         digest = _verify(env.project_source, env.target)
         opts = dict(root=env.mei_root, root_id="ghrah", index=env.project_source, target=env.target)
@@ -81,6 +98,17 @@ def prepare_update(
         profile = selected["ghrah"]
         if expected is not None and profile["sha256"] != expected:
             raise LayoutError("开发源默认组合与本次指定的组合不同，请重新预览")
+        _check_data(env)
+        if resume and not env.trial.current.exists():
+            from ghrah_toolchain.dev_switch import recover_link
+
+            if dry_run:
+                raise LayoutError("开发桌面切换中断，预览不能修复缺失的指针")
+            recover_link(env, resume)
+        current = RuntimeRefManager(root=env.ghrah_home).resolve("trial")
+        if resume and current.version not in (resume["previous"], resume["candidate"]):
+            raise LayoutError("当前安装代与切换记录不符")
+        assembly = _check_plan(env, current.path)["assembly"]
         before = _pins(assembly["lock"]["members"])
         members = {
             name: {"before": before.get(name), "after": selected.get(name)}

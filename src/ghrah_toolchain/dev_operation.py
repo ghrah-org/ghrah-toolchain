@@ -75,6 +75,11 @@ def child_env(op: DevOperation, parent: Mapping[str, str]) -> dict[str, str]:
         result.update(UV_CACHE_DIR=str(env.cache_root / "uv"), UV_NO_CONFIG="1")
     if op.action in {"create", "derive"}:
         result.update(PNPM_HOME=str(env.cache_root / "pnpm"), XDG_CACHE_HOME=str(env.cache_root))
+    if op.action == "derive" and env.target == "windows-x86_64":
+        result.update(
+            pnpm_config_store_dir=str(env.cache_root / "pnpm/store"),
+            pnpm_config_cache_dir=str(env.cache_root / "pnpm/meta"),
+        )
     if op.action in {"assemble", "install", "update"}:
         result.update(
             UV_OFFLINE="1",
@@ -190,10 +195,10 @@ def resolve_operation(
         return DevOperation(env, action)
     if env.target != execution_target():
         raise LayoutError(f"开发环境与本机目标不符: {env.target}")
-    if action == "install":
+    if action in {"install", "derive", "update"}:
         check_install_target(env.target)
-    if action in {"create", "derive", "update"} and env.target != "linux-x86_64-gnu":
-        raise LayoutError("当前按名操作目录源仅支持 Linux x86_64 GNU")
+    if action == "create" and env.target != "linux-x86_64-gnu":
+        raise LayoutError("当前从 GitHub 建源仅支持 Linux x86_64 GNU")
     check_structure("target", env.target)
     check_location(env)
     trial = env.trial

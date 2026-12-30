@@ -105,7 +105,7 @@ ghrah env stop
 
 ## 从当前组件一键升级开发桌面
 
-下列 `env deploy`、`env publish` 和 `env update` 命令目前仅支持 Linux x86_64 GNU。在已初始化的开发环境中，使用支持开发修订的 mei、带试验组合派生入口的受信发行仓和本机 MXC。进入组件仓根目录，例如 `ghrah-agentconf-client`，日常迭代只需执行以下命令。
+Windows x64 和 Linux x86_64 GNU 支持 `env deploy`、`env publish` 和 `env update`。在已初始化的开发环境中，使用支持开发修订的 mei、带试验组合派生入口的受信发行仓和本机 MXC。进入组件仓根目录，例如 `ghrah-agentconf-client`，日常迭代只需执行以下命令。
 
 ```sh
 ghrah env deploy
@@ -121,13 +121,57 @@ ghrah env deploy
 | 应用本地源的当前组合 | `ghrah env update` |
 | 只在源仍选中指定组合时升级 | `ghrah env update --profile-sha256 <组合摘要>` |
 
-三条命令都支持 `--env NAME`、`--env-dir ABS` 和 `--json`。发布只写环境内的本地目录源。重复构建会比较包内容，未改变的成员保留原锁。若已单独发布或上次升级中断，重复 deploy 仍会检查桌面是否已经切代。只想继续升级时直接运行 update，无需再制包。发布成功后升级失败可从回执获取组合摘要。
+三条命令都支持 `--env NAME`、`--env-dir ABS` 和 `--json`。发布只写环境内的本地目录源。重复构建会比较包内容，未改变的成员保留原锁。若只发布过，重复部署仍会比较桌面和包根。升级中断后先查 `env status`。切换开始后，`pending_update` 记录目标摘要、前后安装代和原启停状态。更早中断时从发布回执取摘要。使用相同环境的 `env update --profile-sha256 <组合摘要>` 续办，无需再制包。若源已推进，指定旧摘要会被拒绝。
 
 开发修订以源中选中的正式修订为基线。例如源为 r5、同版本配方已准备 r6 时，开发桌面将本次构建标为 r5-dev.N，保留磁盘上的 r6 和原始配方摘要。配方低于基线、超前多于一版、版本或目标不符时拒绝。原有 `repo derive` 仍要求正式修订完全一致。
 
 制包、解析和候选检查期间桌面可继续运行。只有需要切代时才短暂停机，沿用实例更新事务的快照和启动检查。原来运行的桌面会重新启动并输出新地址，原来停止的桌面继续停机。请先保存界面中未提交的编辑。没有变更时不创建安装代或重启。
 
 首次制包需按配方准备工具和离线缓存。Linux 上将已核验的 MXC 1.3.0 `lxc-exec` 放在环境的 `tools/bin` 或 PATH，也可传 `--lxc-exec /absolute/path/to/lxc-exec`。模型与 MCP 双包还需要 Python 3.15、uv、Node 和 pnpm。运行依赖 wheel 与制包缓存分开。预热时只给预热进程设置 `UV_CACHE_DIR=C/uv`、`XDG_CACHE_HOME=C`、`PNPM_HOME=C/pnpm`，其中 C 是 `~/.cache/ghrah/dev-cache/<环境 ID>`（遵循 XDG 缓存设置）。按组件的 `uv-build-constraints.txt` 在临时虚拟环境中安装构建依赖，按 Web 锁文件在受信源码副本中运行 `pnpm install --frozen-lockfile --ignore-scripts`。正式制包由 mei 在 MXC 内离线完成。保留 pnpm 的包文件和版本元数据。
+
+### Windows 设置双包
+
+在非提权交互会话使用本地目录，预留一个空闲盘符。工具链、mei 和发行仓都要支持 Windows 开发修订。在 `$dev\tools\Scripts` 放入带完整运行库的 Python 3.15.2（可执行名含 `python3.15.exe`）、uv、Node、pnpm 的原生 exe 与已核验的 MXC 1.3.0 x64 `wxc-exec.exe`。可用 `--wxc-exec` 指定其他绝对路径。与 Linux 的 `--lxc-exec` 互斥，执行器不匹配时停止。
+
+首次制包前在独立 PowerShell 会话预热。进入与基线同提交的干净设置仓副本，下面的 `$dev` 指向上文已初始化的开发目录。临时目录只存构建依赖和锁文件，预热结束后关闭这个会话。
+
+```powershell
+$state = ghrah env status --env-dir $dev --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$state.data.id) { throw "开发环境未就绪" }
+$cache = Join-Path $env:LOCALAPPDATA "ghrah\Cache\dev-cache\$($state.data.id)"
+$env:PATH = "$dev\tools\Scripts;$env:PATH"
+$env:UV_CACHE_DIR = "$cache\uv"
+$env:pnpm_config_store_dir = "$cache\pnpm\store"
+$env:pnpm_config_cache_dir = "$cache\pnpm\meta"
+$env:pnpm_config_node_linker = "hoisted"
+$env:pnpm_config_package_import_method = "copy"
+$temp = Join-Path $env:TEMP ([guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory "$temp\web\src" | Out-Null
+uv.exe pip install --no-config --only-binary :all: --python "$dev\tools\Scripts\python3.15.exe" `
+    --target "$temp\deps" -r uv-build-constraints.txt
+if ($LASTEXITCODE -ne 0) { throw "Python 构建依赖预热失败" }
+Copy-Item web\package.json,web\pnpm-lock.yaml "$temp\web"
+Copy-Item -Recurse web\src\vendor "$temp\web\src"
+Push-Location "$temp\web"
+try {
+    pnpm.exe install --ignore-scripts --frozen-lockfile
+    if ($LASTEXITCODE -ne 0) { throw "页面依赖预热失败" }
+} finally { Pop-Location }
+```
+
+新终端进入设置仓根，沿用相同的 `$dev` 和受信发行仓 `$builder`。日常用 `ghrah env deploy --env-dir $dev --builder $builder`。分开发布和升级时可逐步检查。
+
+```powershell
+ghrah env deploy --env-dir $dev --builder $builder --dry-run
+if ($LASTEXITCODE -ne 0) { throw "预览失败" }
+$result = ghrah env publish --env-dir $dev --builder $builder --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "本地发布失败" }
+$hash = $result.data.publication.profile.sha256
+ghrah env status --env-dir $dev
+ghrah env update --env-dir $dev --profile-sha256 $hash
+```
+
+若 Windows 在替换目录联接时中断，`status` 可能同时显示安装未完成和待续办摘要。带原摘要执行升级可在停机核验后补回旧指针，再继续切换。预览不会改指针。候选启动失败后先检查日志和安装代，若已回退到兼容旧代，可用 `env start` 恢复旧桌面，然后重试或发布修复。不要删除快照、修改切换记录或重新初始化数据。
 
 ## 从本地源码更新开发源
 
@@ -142,7 +186,7 @@ ghrah repo derive settings --component ../ghrah-agentconf-client \
   --package agentconf-settings-web --package ghrah-agentconf-client --json
 ```
 
-命令读取工作树，包括选区中的未提交修改。省略 `--package` 时只构建 `--component` 入口本身的单包配方，例如 `--component ../ghrah-agentconf-client/web`。点名时按发行仓的组件映射解析入口。可用 `--base` 指定预期父组合的完整摘要，`--builder` 指定发行仓，`--lxc-exec` 指定官方执行器的绝对路径。
+命令读取工作树，包括选区中的未提交修改。省略 `--package` 时只构建 `--component` 入口本身的单包配方，例如 `--component ../ghrah-agentconf-client/web`。点名时按发行仓的组件映射解析入口。可用 `--base` 指定预期父组合的完整摘要，`--builder` 指定发行仓，按平台用 `--lxc-exec` 或 `--wxc-exec` 指定官方执行器的绝对路径。
 
 开发序号分别按组合及成员的历史递增。预览不构建、不占号。未变包保留原归档，全部相同时返回 `unchanged`。发布不切换默认源、同步缓存或操作实例。取返回值的 `data.profile.sha256` 作为 `PROFILE`，在对应的隔离实例中先预览。
 

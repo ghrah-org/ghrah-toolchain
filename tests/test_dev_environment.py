@@ -357,7 +357,7 @@ def test_missing_or_redirected_registration(base, tmp_path):
         resolve_operation(env, "update")
 
 
-def test_windows_install_only_from_registered_local_source(base, monkeypatch):
+def test_windows_local_source_operations(base, monkeypatch, tmp_path):
     target = "windows-x86_64"
     location = locate(bases=base)
     config(location, target=target)
@@ -375,6 +375,14 @@ def test_windows_install_only_from_registered_local_source(base, monkeypatch):
     assert child["UV_FIND_LINKS"] == env.wheels.as_uri()
     assert child["UV_NO_INDEX"] == child["UV_OFFLINE"] == "1"
     assert child["UV_PYTHON_DOWNLOADS"] == "never"
-    for action in ("create", "derive", "update"):
-        with pytest.raises(LayoutError, match="Linux"):
-            resolve_operation(env, action)
+    with pytest.raises(LayoutError, match="Linux"):
+        resolve_operation(env, "create")
+    assert resolve_operation(env, "update").args == ("trial", "--from-repo", "project")
+    build = resolve_operation(
+        env, "derive", builder=builder_at(tmp_path / "builder"), component=tmp_path / "builder"
+    )
+    child = child_env(build, {"PNPM_CONFIG_STORE_DIR": "daily", "UV_CACHE_DIR": "daily"})
+    assert child["UV_CACHE_DIR"] == str(env.cache_root / "uv")
+    assert child["pnpm_config_store_dir"] == str(env.cache_root / "pnpm/store")
+    assert child["pnpm_config_cache_dir"] == str(env.cache_root / "pnpm/meta")
+    assert "daily" not in child.values()
