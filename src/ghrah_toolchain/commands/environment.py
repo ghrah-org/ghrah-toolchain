@@ -16,7 +16,7 @@ def register_environment(commands):
     group = commands.add_parser("env", help="初始化和管理持久开发桌面")
     actions = group.add_subparsers(dest="env_action", required=True)
     for action, help_text in (
-        ("init", "从本地源安装，已安装时只检查"),
+        ("init", "从已登记的源或本地目录安装，已安装时只检查"),
         ("deploy", "从当前组件制包、发布到本地源并升级开发桌面"),
         ("publish", "从当前组件制包并发布到本地源，保留当前桌面"),
         ("update", "从本地源升级开发桌面，保留原来的启停状态"),
@@ -30,6 +30,8 @@ def register_environment(commands):
         selector.add_argument("--env-dir", help="外置开发环境的绝对目录")
         if action == "init":
             source = cmd.add_mutually_exclusive_group()
+            source.add_argument("--from-source", help="从已登记的签名源导入指定开发组合")
+            cmd.add_argument("--profile-sha256", help="与 --from-source 一起指定完整组合摘要")
             source.add_argument("--from-repo", help="首次导入的本地累计目录源")
             source.add_argument(
                 "--from-github", action="store_true", help="从签名主线建源并预热构建缓存"
@@ -83,6 +85,17 @@ def _manage(args):
     if action == "init":
         from ghrah_toolchain.dev_init import initialize
 
+        if args.from_source is not None:
+            from ghrah_toolchain.dev_source import initialize_remote
+
+            if args.wheels is not None:
+                raise LayoutError("--from-source 不接受额外的 --wheels")
+            env, selected = initialize_remote(
+                location, args.from_source, args.profile_sha256, args.builder
+            )
+            return dict(_status(env), **selected)
+        if args.profile_sha256 is not None:
+            raise LayoutError("--profile-sha256 需要 --from-source")
         env = initialize(
             location,
             source=args.from_repo,

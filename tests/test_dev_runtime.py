@@ -189,3 +189,36 @@ def test_no_linked_workspace_db_or_journal(env, tmp_path, relative):
     file.hardlink_to(original)
     with pytest.raises(LayoutError, match="共享"):
         run_trial(env, "start")
+
+
+def test_personal_chat_worker_shares_only_trial_database(env):
+    layout = tomllib.loads(
+        _trial_layout(
+            LAYOUT
+            + """
+[templates.project-agent-runtime]
+[project_agents]
+template = "project-agent-runtime"
+subject = "subject"
+""",
+            env,
+        )
+    )
+    key = layout["project_agents"]["template"]
+    rule = layout["projections"][key]["trial-agentconf-db-path"]
+    assert rule == {
+        "kind": "instance-path",
+        "base": "data",
+        "path": "agentconf/config.db",
+        "to": "/agentconf_db_path",
+    }
+    doc = plan(env)
+    doc["project_agents"] = layout["project_agents"]
+    doc["templates"] = {key: {"settings": {}, "projections": [rule]}}
+    path = env.root / "runtime-plan.json"
+    path.write_text(json.dumps(doc))
+    _check_plan(env, env.root)
+    rule["path"] = "other.db"
+    path.write_text(json.dumps(doc))
+    with pytest.raises(LayoutError):
+        _check_plan(env, env.root)

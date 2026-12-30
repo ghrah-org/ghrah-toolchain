@@ -212,6 +212,7 @@ def initialize(
     wheels: str | Path | None = None,
     builder: str | Path | None = None,
     from_github: bool = False,
+    pnpm: Path | None = None,
 ) -> DevEnvironment:
     """首次导入本地源和离线依赖。再次调用不会切代、更新或启动已有桌面。"""
     target = execution_target()
@@ -284,6 +285,12 @@ def initialize(
             _check_plan(env, current.path)
         elif env.trial.data.exists() and any(env.trial.data.iterdir()):
             raise LayoutError("实例已有业务数据但缺少 current，请先恢复原安装")
+        if pnpm and not (env.cache_root / "pnpm").exists():
+            env.cache_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with tempfile.TemporaryDirectory(dir=env.cache_root) as tmp:
+                stage = Path(tmp) / "pnpm"
+                _copy_tree(pnpm, stage)
+                stage.rename(env.cache_root / "pnpm")
         if wheels:
             _cache_wheels(env, wheels, installed=installed)
         if installed:
