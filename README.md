@@ -49,6 +49,20 @@ uv run --locked mei add ghrah text-editor -s --index "$MEI_HOME/repos/linux"
 
 默认构建主版和独立的管理包索引。选装编辑器入源后，单独请求 `ghrah` 仍只选择主版。源名和目录均要求未占用。创建完成才登记，首个登记自动成为默认源，已有默认源保持原样。最后两条命令分别同步和预览，不安装或更新实例。`--json` 返回来源提交、包数量、版本、修订和摘要。完整记录保存在源内的 `build-report.json`。
 
+## 从 Windows 原生制品建立开发软件源
+
+Windows x64 使用同批原生制品、干净开发快照和独立的运行依赖目录。按受信发行仓 `BUILDING.md` 中的 Windows 建源步骤准备 `$inputs`、外部核对的 `$pin`、包含 `wheels` 和 `tool-deps` 的 `$deps`，并在装有同批工具的 PowerShell 会话中执行。使用新目录，避免更改日用软件源。
+
+```powershell
+$env:MEI_HOME = "$work\client"
+ghrah repo create w2 --at "$work\source" --builder $builder --from-native $inputs --input-sha256 $pin --wheels $deps
+if ($LASTEXITCODE -ne 0) { throw "建源失败" }
+mei sync w2 --select ghrah
+if ($LASTEXITCODE -ne 0) { throw "同步失败" }
+```
+
+运行源包含十个开发成员和精确组合，管理工具在单独索引中。新源使用开发序号 1，保留提交构建原件的身份。登记前核对输入清单、包索引、成员锁、目标和运行计划。此命令不启动桌面。下文的引导和持久桌面初始化仍限 Linux。
+
 ## 自动准备开发桌面
 
 新开发者可以使用发行仓提供的 Linux x86_64 GNU 引导包。核对可信摘要后运行 `python3 -IS ghrah-dev.pyz`，把 `~/.local/bin` 加入 PATH，即可执行 `ghrah-dev start`。进入组件仓修改源码后，执行 `ghrah-dev deploy`。快捷命令调用的是随引导包安装的独立工具链，等价于下文的 `ghrah env`。

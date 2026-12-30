@@ -90,3 +90,51 @@ def acquire_path_lock(path: Path, *, stale_after: float = _STALE_LOCK_SECONDS):
     finally:
         with contextlib.suppress(FileNotFoundError):
             path.unlink()
+
+
+@contextlib.contextmanager
+def source_lock(path: Path, *, shared: bool = False, wait: bool = True):
+    """在源目录本身上互斥。Windows 按卷号和文件 ID 串行，进程退出后由系统解锁。"""
+    if path.is_symlink() or path.is_junction() or not path.is_dir():
+        raise ValueError(f"需要真实目录 {path}")
+    if os.name != "nt":
+        import fcntl
+
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+            fcntl.flock(fd, mode if wait else mode | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+        return
+
+    import ctypes
+    from ctypes import wintypes
+
+    stat = path.stat()
+    if not stat.st_ino:
+        raise ValueError(f"无法识别本地目录 {path}")
+    name = f"Global\\ghrah-source-{stat.st_dev:x}-{stat.st_ino:x}"
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateMutexW
+    create.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+    create.restype = wintypes.HANDLE
+    handle = wintypes.HANDLE(create(None, False, name))
+    if not handle.value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        status = kernel.WaitForSingleObject(handle, 0xFFFFFFFF if wait else 0)
+        if status == 0x102:
+            raise BlockingIOError(f"目录正在使用 {path}")
+        # WAIT_ABANDONED 也已取得锁。调用方仍须重新读取活动索引。
+        if status not in (0, 0x80):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if not os.path.samestat(stat, path.stat()):
+                raise ValueError(f"锁定期间目录已变化 {path}")
+            yield
+        finally:
+            kernel.ReleaseMutex(handle)
+    finally:
+        kernel.CloseHandle(handle)

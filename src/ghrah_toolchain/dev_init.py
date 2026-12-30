@@ -42,19 +42,13 @@ from ghrah_toolchain.toml_io import atomic_write
 
 @contextmanager
 def _lock(path: Path, *, shared=False):
-    # 目录锁与发行仓的本地源写锁兼容。空目录中不放占位文件，进程退出即解锁。
-    import fcntl
+    from ghrah_toolchain.locks import source_lock
 
-    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
     try:
-        try:
-            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
-            fcntl.flock(fd, mode | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise LayoutError(f"目录正在使用，请稍后重试: {path}") from exc
-        yield
-    finally:
-        os.close(fd)
+        with source_lock(path, shared=shared, wait=False):
+            yield
+    except BlockingIOError as exc:
+        raise LayoutError(f"目录正在使用，请稍后重试: {path}") from exc
 
 
 def _identity(env: DevEnvironment) -> None:
