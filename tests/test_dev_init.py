@@ -71,7 +71,7 @@ def test_bad_inputs_before_write(location, inputs, monkeypatch):
     with pytest.raises(LayoutError, match="受信"):
         dev_init.initialize(location, **inputs, builder=inputs["source"])
     monkeypatch.setattr(dev_init, "execution_target", lambda: "windows-x86_64")
-    with pytest.raises(LayoutError, match="--from-repo"):
+    with pytest.raises(LayoutError, match="受信发行仓"):
         dev_init.initialize(location, from_github=True, builder=inputs["source"])
     monkeypatch.setattr(dev_init, "execution_target", lambda: "darwin-arm64")
     with pytest.raises(LayoutError, match="Linux"):
@@ -177,7 +177,9 @@ def test_github_arguments_do_not_take_over(location, inputs):
         cli.main(["env", "init", "--from-repo", "other", "--from-github"])
 
 
-def test_signed_source_warm_and_resume(location, inputs, monkeypatch, tmp_path):
+@pytest.mark.parametrize("target", ["windows-x86_64", "linux-x86_64-gnu"])
+def test_signed_source_warm_and_resume(location, inputs, monkeypatch, tmp_path, target):
+    monkeypatch.setattr(dev_init, "execution_target", lambda: target)
     import shutil
 
     from ghrah_toolchain.commands import repo
@@ -201,6 +203,8 @@ def test_signed_source_warm_and_resume(location, inputs, monkeypatch, tmp_path):
         assert env["UV_CACHE_DIR"] == str(current.cache_root / "uv")
         assert env["PNPM_HOME"] == str(current.cache_root / "pnpm")
         assert env["pnpm_config_store_dir"] == str(current.cache_root / "pnpm/store")
+        if target == "windows-x86_64":
+            assert env["pnpm_config_cache_dir"] == str(current.cache_root / "pnpm/meta")
         assert env["MEI_HOME"] == str(current.mei_home)
         assert "MEI_INDEX" not in env
         dest = cmd[cmd.index("--out") + 1]

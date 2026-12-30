@@ -2,6 +2,7 @@
 """从组件工作树发布到开发源，并把精确的组合装配为本机 trial 候选。"""
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -45,6 +46,11 @@ def publish(
     if windows and wxc_exec is None:
         wxc_exec = tools / "wxc-exec.exe"
         _ordinary(wxc_exec, file=True)
+        if not wxc_exec.exists() and (
+            found := shutil.which("wxc-exec.exe", path=process.get("PATH"))
+        ):
+            wxc_exec = Path(found).absolute()
+            _ordinary(wxc_exec, file=True)
     process["PATH"] = os.pathsep.join(
         [str(tools), str(Path(sys.executable).resolve().parent), process.get("PATH", os.defpath)]
     )

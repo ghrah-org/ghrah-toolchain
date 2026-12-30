@@ -187,8 +187,12 @@ def create(args) -> int:
     if native is not None:
         if target != WINDOWS or args.include or not args.wheels or not args.input_sha256:
             raise ToolchainError("原生建源需要 Windows x64、输入摘要和依赖目录，不接受选装包")
-    elif target != LINUX or getattr(args, "input_sha256", None):
-        raise ToolchainError("GitHub 建源仅支持 Linux x86_64 GNU，Windows 请使用 --from-native")
+    elif target not in (LINUX, WINDOWS) or getattr(args, "input_sha256", None):
+        raise ToolchainError(
+            "GitHub 建源需要 Linux x86_64 GNU 或 Windows x64，不能指定原生输入摘要"
+        )
+    elif target == WINDOWS and args.include:
+        raise ToolchainError("Windows GitHub 建源只支持主版十包")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", args.name):
         raise ToolchainError("无效的软件源名称")
     if args.name in sources.configure("list")["sources"]:
@@ -204,6 +208,8 @@ def create(args) -> int:
             sys.executable,
             "-I",
             "-B",
+            "-X",
+            "utf8",
             str(script),
             "--out",
             str(root),

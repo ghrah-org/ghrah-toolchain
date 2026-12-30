@@ -375,7 +375,7 @@ def test_windows_local_source_operations(base, monkeypatch, tmp_path):
     assert child["UV_FIND_LINKS"] == env.wheels.as_uri()
     assert child["UV_NO_INDEX"] == child["UV_OFFLINE"] == "1"
     assert child["UV_PYTHON_DOWNLOADS"] == "never"
-    with pytest.raises(LayoutError, match="Linux"):
+    with pytest.raises(LayoutError, match="--builder"):
         resolve_operation(env, "create")
     assert resolve_operation(env, "update").args == ("trial", "--from-repo", "project")
     build = resolve_operation(

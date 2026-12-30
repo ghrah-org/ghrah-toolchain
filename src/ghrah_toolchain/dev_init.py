@@ -171,6 +171,7 @@ def _build_source(env: DevEnvironment) -> None:
         env.cache_root / "uv",
         env.cache_root / "pnpm",
         env.cache_root / "pnpm/store",
+        env.cache_root / "pnpm/meta",
     ):
         _ordinary(directory)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -182,6 +183,8 @@ def _build_source(env: DevEnvironment) -> None:
             [
                 sys.executable,
                 "-IB",
+                "-X",
+                "utf8",
                 op.builder / "scripts/repo_create.py",
                 "--from-github",
                 repository,
@@ -212,7 +215,7 @@ def initialize(
 ) -> DevEnvironment:
     """首次导入本地源和离线依赖。再次调用不会切代、更新或启动已有桌面。"""
     target = execution_target()
-    check_install_target(target, from_github=from_github)
+    check_install_target(target)
     if from_github and (source is not None or wheels is not None):
         raise LayoutError("--from-github 不与已有目录源或 --wheels 混用")
     source = _input(source, "--from-repo") if source is not None else None

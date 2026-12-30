@@ -75,7 +75,7 @@ def child_env(op: DevOperation, parent: Mapping[str, str]) -> dict[str, str]:
         result.update(UV_CACHE_DIR=str(env.cache_root / "uv"), UV_NO_CONFIG="1")
     if op.action in {"create", "derive"}:
         result.update(PNPM_HOME=str(env.cache_root / "pnpm"), XDG_CACHE_HOME=str(env.cache_root))
-    if op.action == "derive" and env.target == "windows-x86_64":
+    if op.action in {"create", "derive"} and env.target == "windows-x86_64":
         result.update(
             pnpm_config_store_dir=str(env.cache_root / "pnpm/store"),
             pnpm_config_cache_dir=str(env.cache_root / "pnpm/meta"),
@@ -167,13 +167,9 @@ def check_location(env: DevEnvironment) -> None:
                 raise LayoutError(f"开发环境或缓存不能嵌入其他开发环境: {root}")
 
 
-def check_install_target(target: str, *, from_github: bool = False) -> None:
-    """离线导入已建好的本机源，不要求具备从 GitHub 建源的能力。"""
-    if target == "linux-x86_64-gnu" or (target == "windows-x86_64" and not from_github):
-        return
-    if from_github:
-        raise LayoutError("从 GitHub 初始化仅支持 Linux x86_64 GNU，Windows 请使用 --from-repo")
-    raise LayoutError("本地源初始化需要 Linux x86_64 GNU 或 Windows x64")
+def check_install_target(target: str) -> None:
+    if target not in {"linux-x86_64-gnu", "windows-x86_64"}:
+        raise LayoutError("开发桌面需要 Linux x86_64 GNU 或 Windows x64")
 
 
 def resolve_operation(
@@ -195,10 +191,8 @@ def resolve_operation(
         return DevOperation(env, action)
     if env.target != execution_target():
         raise LayoutError(f"开发环境与本机目标不符: {env.target}")
-    if action in {"install", "derive", "update"}:
+    if action in {"create", "install", "derive", "update"}:
         check_install_target(env.target)
-    if action == "create" and env.target != "linux-x86_64-gnu":
-        raise LayoutError("当前从 GitHub 建源仅支持 Linux x86_64 GNU")
     check_structure("target", env.target)
     check_location(env)
     trial = env.trial

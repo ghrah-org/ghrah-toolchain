@@ -67,7 +67,9 @@ if ($LASTEXITCODE -ne 0) { throw "同步失败" }
 
 新开发者可以使用发行仓提供的 Linux x86_64 GNU 引导包。核对可信摘要后运行 `python3 -IS ghrah-dev.pyz`，把 `~/.local/bin` 加入 PATH，即可执行 `ghrah-dev start`。进入组件仓修改源码后，执行 `ghrah-dev deploy`。快捷命令调用的是随引导包安装的独立工具链，等价于下文的 `ghrah env`。
 
-在 Linux x86_64 GNU 上，已安装支持开发修订的管理工具及构建依赖时，也可直接执行 `ghrah env init --from-github --builder /path/to/ghrah`。它会按发行仓脚本验签 GitHub 主线、预热当前开发环境的 uv 与 pnpm 缓存、构建本地源，并保留同一批运行依赖用于安装。该入口与手动提供 `--from-repo`、`--wheels` 互斥。已完成初始化时不会拉取新主线或重置桌面。
+Windows x64 在普通权限 PowerShell 中核对可信清单后运行 `python -IS ghrah-dev.pyz`。需要可用的 Git、GnuPG 和 curl。初始化完成后将 `$env:LOCALAPPDATA\ghrah\bin` 加入用户 PATH，打开新终端执行 `ghrah-dev status`。使用与本机兼容的引导包，首次运行需要联网。
+
+在 Linux x86_64 GNU 或 Windows x64 上，已安装支持开发修订的管理工具及构建依赖时，也可直接执行 `ghrah env init --from-github --builder /path/to/ghrah`。它会按受信发行仓脚本验签 GitHub 来源（默认 main）、预热当前开发环境的 uv 与 pnpm 缓存、构建本地源，并保留同一批运行依赖用于安装。该入口与手动提供 `--from-repo`、`--wheels` 互斥。已完成初始化时不会拉取新主线或重置桌面。
 
 ## 从本地源初始化持久开发桌面
 
