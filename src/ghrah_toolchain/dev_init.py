@@ -28,6 +28,7 @@ from ghrah_toolchain.dev_environment import (
 )
 from ghrah_toolchain.dev_operation import (
     _input,
+    check_install_target,
     check_location,
     child_env,
     mei_command,
@@ -141,7 +142,7 @@ def _install(env: DevEnvironment, digest: str) -> None:
             "--target",
             env.target,
         )
-    resolve_operation(env, "update")
+    resolve_operation(env, "install")
     if not package_store.exists(env.mei_root) or not package_store.status(env.mei_root)["revision"]:
         receipt = mei_command(env, "sync", "project", "--select", "ghrah")
         if receipt["sources"]["project"]["sha256"] != digest:
@@ -211,8 +212,7 @@ def initialize(
 ) -> DevEnvironment:
     """首次导入本地源和离线依赖。再次调用不会切代、更新或启动已有桌面。"""
     target = execution_target()
-    if target != "linux-x86_64-gnu":
-        raise LayoutError("从本地目录源初始化目前仅支持 Linux x86_64 GNU")
+    check_install_target(target, from_github=from_github)
     if from_github and (source is not None or wheels is not None):
         raise LayoutError("--from-github 不与已有目录源或 --wheels 混用")
     source = _input(source, "--from-repo") if source is not None else None
@@ -276,7 +276,7 @@ def initialize(
                 staged.rename(env.wheels)
             _wheels(env.wheels)
         if installed:
-            resolve_operation(env, "update")
+            resolve_operation(env, "install")
             current = RuntimeRefManager(root=env.ghrah_home).resolve("trial")
             _check_plan(env, current.path)
         elif env.trial.data.exists() and any(env.trial.data.iterdir()):

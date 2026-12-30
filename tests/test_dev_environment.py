@@ -355,3 +355,26 @@ def test_missing_or_redirected_registration(base, tmp_path):
     register(env, {**os.environ, "MEI_HOME": str(env.mei_home)}, path=tmp_path)
     with pytest.raises(LayoutError, match="登记"):
         resolve_operation(env, "update")
+
+
+def test_windows_install_only_from_registered_local_source(base, monkeypatch):
+    target = "windows-x86_64"
+    location = locate(bases=base)
+    config(location, target=target)
+    env = open_environment(location)
+    with pytest.raises(LayoutError, match="本机目标"):
+        resolve_operation(env, "install")
+    monkeypatch.setattr(dev_operation, "execution_target", lambda: target)
+    with pytest.raises(LayoutError, match="登记"):
+        resolve_operation(env, "install")
+    register(env, {**os.environ, "MEI_HOME": str(env.mei_home)}, target=target)
+    op = resolve_operation(env, "install")
+    child = child_env(op, os.environ)
+    assert child["MEI_HOME"] == str(env.mei_home)
+    assert child["GHRAH_HOME"] == str(env.ghrah_home)
+    assert child["UV_FIND_LINKS"] == env.wheels.as_uri()
+    assert child["UV_NO_INDEX"] == child["UV_OFFLINE"] == "1"
+    assert child["UV_PYTHON_DOWNLOADS"] == "never"
+    for action in ("create", "derive", "update"):
+        with pytest.raises(LayoutError, match="Linux"):
+            resolve_operation(env, action)

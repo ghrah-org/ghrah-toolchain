@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ghrah_toolchain.errors import MaterializeError
 from ghrah_toolchain.process import run_command
+from ghrah_toolchain.snapshot import _long_path
 
 GENERATION_SCHEMA_VERSION = 1
 FINGERPRINT_NAME = ".deps-fingerprint"
@@ -129,13 +130,15 @@ def _install_python_env(
         raise MaterializeError("缺少安装代的 Python 制品或依赖清单")
     executable = str(_venv_python(venv))
     interpreter = f"--python={executable}"
-    lib = str(venv / ("Lib" if os.name == "nt" else "lib"))
+    # compileall 会在模块旁创建更长的临时 pyc。扫描目录和剥离前缀必须一致。
+    prefix = _long_path(venv)
+    lib = str(Path(prefix) / ("Lib" if os.name == "nt" else "lib"))
     mode = "--invalidation-mode=checked-hash"
     for command in (
         ["uv", "venv", "--relocatable", "--python", python, str(venv)],
         ["uv", "pip", "install", interpreter, "--no-deps", *map(str, wheels), "-r", str(pins)],
         ["uv", "pip", "check", interpreter],
         # 使用目标解释器，去掉临时目录前缀。仅编译本代的库，避免写入共享解释器。
-        [executable, "-IBS", "-m", "compileall", "-qf", mode, "-s", str(venv), "-e", lib, lib],
+        [executable, "-IBS", "-m", "compileall", "-qf", mode, "-s", prefix, "-e", lib, lib],
     ):
         run_command(command, env=environment, error=MaterializeError)

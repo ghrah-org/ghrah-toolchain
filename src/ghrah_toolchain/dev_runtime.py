@@ -59,7 +59,8 @@ def _protected(env: DevEnvironment) -> list[str]:
 
 
 def _trial_layout(raw: str, env: DevEnvironment) -> str:
-    doc = tomlkit.parse(raw)
+    # 读取发行目录和复核快照必须使用相同换行，避免 CRLF 组合派生出两份摘要。
+    doc = tomlkit.parse(raw.replace("\r\n", "\n"))
     if doc.get("id") != "ghrah" or not {*_BINDINGS, "observer"} <= set(doc.get("services", {})):
         raise LayoutError("需要带 Observer、项目、模型与 MCP 服务的 ghrah 桌面组合")
     doc["id"] = TRIAL_ID
@@ -109,7 +110,7 @@ def assemble_trial(env: DevEnvironment) -> dict:
         out = _release(env, original["revision"])
         layout = Path(tmp) / LAYOUT
         layout.write_text(
-            _trial_layout((base / LAYOUT).read_text(encoding="utf-8"), env),
+            _trial_layout((base / LAYOUT).read_bytes().decode(), env),
             encoding="utf-8",
             newline="\n",
         )
@@ -153,13 +154,15 @@ def runtime_env(env: DevEnvironment, parent: Mapping[str, str]) -> dict[str, str
     clean = {k: v for k, v in parent.items() if k.upper() in allowed}
     result = child_env(op, clean)
     # 独立 HOME 下 uv 无法从用户安装位置发现当前解释器。
+    # Windows venv 的 python.exe 是启动器，resolve() 无法定位基础解释器。
+    python_dir = Path(sys.base_prefix) if os.name == "nt" else Path(sys.executable).resolve().parent
     result["PATH"] = os.pathsep.join(
         dict.fromkeys(
             filter(
                 None,
                 (
                     str(env.tools / ("Scripts" if os.name == "nt" else "bin")),
-                    str(Path(sys.executable).resolve().parent),
+                    str(python_dir),
                     *result.get("PATH", "").split(os.pathsep),
                 ),
             )

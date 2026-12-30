@@ -3,6 +3,7 @@
 
 import json
 import os
+import sys
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -64,6 +65,11 @@ def plan(env):
             projections=list(layout["projections"].get(key, {}).values()),
         )
     return dict(id=layout["id"], services=services)
+
+
+def test_trial_layout_normalizes_windows_source_before_hashing(env):
+    windows = LAYOUT.replace("\n", "\r\n")
+    assert _trial_layout(windows, env) == _trial_layout(LAYOUT, env)
 
 
 def test_trial_has_one_database_and_keeps_mount_identity(env):
@@ -135,6 +141,8 @@ def test_runtime_paths_and_parent(env):
     assert not {"GHRAH_SUBJECT_DB_PATH", "PYTHONPATH", "MODEL_API_KEY", "MEI_INDEX"} & result.keys()
     assert result["GHRAH_HOME"] == str(env.ghrah_home)
     assert result["HOME"] == str(env.home)
+    python_dir = Path(sys.base_prefix) if os.name == "nt" else Path(sys.executable).resolve().parent
+    assert str(python_dir) in result["PATH"].split(os.pathsep)
     assert result["UV_FIND_LINKS"] == env.wheels.as_uri()
     assert result["UV_OFFLINE"] == result["UV_NO_INDEX"] == "1"
     assert Path(result["WEBVIEW2_USER_DATA_FOLDER"]).is_relative_to(env.home)

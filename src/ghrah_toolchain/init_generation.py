@@ -170,8 +170,14 @@ def _data_root(layout: DistroLayout, config: DistroToml) -> Path:
     return data
 
 
+def _generation_inputs(root: Path) -> tuple[Path, Path]:
+    # Init 分别从解释器和计划定位 site-packages 与 packages，二者都含深层资源。
+    directory = Path(snapshot._long_path(root))
+    return _venv_python(directory / "env" / ".venv"), directory / PLAN
+
+
 def _preflight(root: Path, layout: DistroLayout, config: DistroToml, module: str) -> None:
-    interpreter = _venv_python(root / "env" / ".venv")
+    interpreter, plan_path = _generation_inputs(root)
     try:
         completed = subprocess.run(
             [
@@ -181,7 +187,7 @@ def _preflight(root: Path, layout: DistroLayout, config: DistroToml, module: str
                 module,
                 "--check",
                 "--runtime-plan",
-                str(root / PLAN),
+                str(plan_path),
                 "--data-root",
                 str(_data_root(layout, config)),
                 "--instance-root",
@@ -280,8 +286,12 @@ def _prepare(
         _preflight(target, layout, config, _init_module(_plan(target)))
         return target
     layout.generations.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".init-stage-", dir=layout.root) as temp:
-        stage = Path(temp)
+    # Windows 上即使预检失败，也要能清理已解包的长路径，保留原始诊断。
+    # 扩展路径只供临时目录管理器使用，uv 与运行计划仍使用普通路径。
+    with tempfile.TemporaryDirectory(
+        prefix=".init-stage-", dir=snapshot._long_path(layout.root)
+    ) as temp:
+        stage = layout.root / Path(temp).name
         _copy_release(source, stage, requirements)
         if _sha256_file(stage / PLAN) != spec.runtime_plan_sha256:
             raise ToolchainError("复制期间发布目录的运行描述发生变化")
@@ -521,7 +531,7 @@ async def run_init_generation(
                 if windows
                 else str(Path(control) / "init.sock")
             )
-            interpreter = _venv_python(target.tree / "env" / ".venv")
+            interpreter, plan_path = _generation_inputs(target.tree)
             environment = _environment(target.distro_toml)
             executable = (
                 winproc.venv_base_interpreter(interpreter, environment) if windows else interpreter
@@ -534,7 +544,7 @@ async def run_init_generation(
                 "-m",
                 module,
                 "--runtime-plan",
-                str(target.tree / PLAN),
+                str(plan_path),
                 "--data-root",
                 str(data),
                 "--instance-root",
