@@ -269,3 +269,41 @@ def test_log_token_cannot_escape(installed: Path) -> None:
     with pytest.raises(ToolchainError, match="记录损坏"):
         read_logs("demo")
     (installed / ".session.json").unlink()
+
+
+@pytest.mark.parametrize(
+    "terminal",
+    [None, {"token": "old", "state": "stopping"}, {"token": "other", "state": "running"}],
+)
+async def test_stop_watcher_survives_transient_read(tmp_path, monkeypatch, terminal):
+    import asyncio
+    from unittest.mock import Mock
+
+    from ghrah_toolchain import instances
+
+    read = Mock(
+        side_effect=[
+            ToolchainError("暂时不可读"),
+            {"token": "old", "state": "running"},
+            PermissionError("busy"),
+            terminal,
+        ]
+    )
+    monkeypatch.setattr(instances, "_read", read)
+    stop = asyncio.Event()
+    await asyncio.wait_for(instances._watch_stop(tmp_path, "old", stop), timeout=2)
+    assert stop.is_set() and read.call_count == 4
+
+
+async def test_stop_watcher_reports_permanent_failure(tmp_path, monkeypatch):
+    import asyncio
+    from unittest.mock import Mock
+
+    from ghrah_toolchain import instances
+
+    read = Mock(side_effect=ToolchainError("损坏"))
+    monkeypatch.setattr(instances, "_read", read)
+    stop = asyncio.Event()
+    with pytest.raises(ToolchainError, match="损坏"):
+        await asyncio.wait_for(instances._watch_stop(tmp_path, "old", stop), timeout=2)
+    assert stop.is_set() and read.call_count == 5

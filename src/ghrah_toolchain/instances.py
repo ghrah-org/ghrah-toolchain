@@ -335,6 +335,31 @@ def _claim_record(root: Path, token: str, *, pid: int | None = None) -> dict[str
     return record
 
 
+async def _watch_stop(root: Path, token: str, stop: asyncio.Event) -> None:
+    """读取当前会话的停机请求。暂时不可读时重试，持续失联时收束本代。"""
+    failures = 0
+    try:
+        while True:
+            try:
+                current = _read(root)
+            except ToolchainError, OSError:
+                failures += 1
+                if failures >= 5:
+                    logging.exception("连续读取实例记录失败，停止当前监督的实例")
+                    raise
+                logging.warning("暂时无法读取实例记录，将重试", exc_info=True)
+            else:
+                failures = 0
+                if current is None or current["token"] != token or current["state"] == "stopping":
+                    stop.set()
+                    return
+            await asyncio.sleep(0.1)
+    except Exception:
+        # 监督任务退出前必须唤醒 Init。之后由调用者报告原始诊断。
+        stop.set()
+        raise
+
+
 def serve_instance(name: str, token: str) -> int:
     """后台监督入口：将就绪、退出或失败写回该会话，并收束全部子进程。"""
     root = resolve_distro_root(name)
@@ -355,19 +380,7 @@ def serve_instance(name: str, token: str) -> int:
         async def supervise() -> int:
             stop = asyncio.Event()
 
-            async def requested() -> None:
-                while True:
-                    current = _read(root)
-                    if (
-                        current is None
-                        or current["token"] != token
-                        or current["state"] == "stopping"
-                    ):
-                        stop.set()
-                        return
-                    await asyncio.sleep(0.1)
-
-            watcher = asyncio.create_task(requested())
+            watcher = asyncio.create_task(_watch_stop(root, token, stop))
             try:
                 return await run_boot(
                     target,
@@ -377,7 +390,8 @@ def serve_instance(name: str, token: str) -> int:
                 )
             finally:
                 watcher.cancel()
-                await asyncio.gather(watcher, return_exceptions=True)
+                with contextlib.suppress(asyncio.CancelledError):
+                    await watcher
 
         code = asyncio.run(supervise())
     except Exception as exc:

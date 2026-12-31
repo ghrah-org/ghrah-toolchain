@@ -221,3 +221,26 @@ def test_precompile_before_publication(tmp_path, monkeypatch, broken):
         "from ghrah_service_manager.unused import value; print(value)",
     ]
     assert subprocess.check_output(cmd).strip() == b"2"
+
+
+def test_failed_stage_cleans_long_paths_without_masking_error(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from ghrah_toolchain import init_generation, snapshot
+
+    layout = DistroLayout(tmp_path / "测试 instance")
+    layout.root.mkdir()
+    spec = GenerationSpec("candidate", "a" * 40, "b" * 64, "c" * 64)
+
+    def interrupted(source, stage, requirements):
+        assert stage.parent == layout.root
+        nested = Path(snapshot._long_path(stage)) / ("d" * 90) / ("e" * 90)
+        nested.mkdir(parents=True)
+        (nested / ("f" * 80)).touch()
+        raise ToolchainError("装配中断")
+
+    monkeypatch.setattr(init_generation, "_copy_release", interrupted)
+    with pytest.raises(ToolchainError, match="装配中断"):
+        init_generation._prepare(layout, tmp_path, spec, b"", DistroToml(), offline=True)
+    assert not list(layout.root.glob(".init-stage-*"))
+    assert not (layout.generations / spec.gen_id()).exists()

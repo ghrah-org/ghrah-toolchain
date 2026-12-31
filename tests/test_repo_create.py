@@ -151,3 +151,41 @@ def test_registration_error_preserves_completed_source(builder, tmp_path, monkey
     message = json.loads(capsys.readouterr().out)["diagnostics"][0]
     assert "mei source add-directory" in message and str(tmp_path / "linux") in message
     assert (tmp_path / "linux/index.json").is_file()
+
+
+def test_native_requires_input_pin_and_host(builder, tmp_path, monkeypatch):
+    args = builder + ["--from-native", str(tmp_path), "--wheels", str(tmp_path)]
+    monkeypatch.setattr(repo, "execution_target", lambda: repo.WINDOWS)
+    assert main(args) != 0
+    monkeypatch.setattr(repo, "execution_target", lambda: TARGET)
+    assert main(args + ["--input-sha256", "0" * 64]) != 0
+    assert not (tmp_path / "linux").exists()
+
+
+def test_native_rejects_substituted_manifest(builder, tmp_path, monkeypatch):
+    monkeypatch.setattr(repo, "execution_target", lambda: repo.WINDOWS)
+
+    def run(command, **kwargs):
+        assert command[command.index("--from-native") + 1] == str(tmp_path.resolve())
+        assert command[command.index("--input-sha256") + 1] == "a" * 64
+        assert "--from-github" not in command
+        Path(command[command.index("--out") + 1]).mkdir()
+
+    monkeypatch.setattr(repo.subprocess, "run", run)
+    monkeypatch.setattr(repo, "_verify", lambda *a: {"input_sha256": "b" * 64})
+    assert (
+        main(
+            builder
+            + [
+                "--from-native",
+                str(tmp_path),
+                "--input-sha256",
+                "a" * 64,
+                "--wheels",
+                str(tmp_path),
+            ]
+        )
+        != 0
+    )
+    assert not repo.sources.configure("list")["sources"]
+    assert not (tmp_path / "linux").exists()

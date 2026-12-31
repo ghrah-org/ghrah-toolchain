@@ -13,20 +13,34 @@ from pathlib import Path
 
 from mei import sources
 from mei.channel import check_target
+from mei.entity.revision import revision_text
 from mei.index import Index
 from mei.native_artifact import execution_target
 
 from ghrah_toolchain.errors import ToolchainError
+from ghrah_toolchain.locks import source_lock
+
+WINDOWS = "windows-x86_64"
+LINUX = "linux-x86_64-gnu"
+
+
+def add_executor_options(cmd):
+    options = cmd.add_mutually_exclusive_group()
+    options.add_argument("--lxc-exec", type=Path, help="Linux 官方 MXC 执行器绝对路径")
+    options.add_argument("--wxc-exec", type=Path, help="Windows 官方 MXC 执行器绝对路径")
 
 
 def register_repo(commands):
     """登记软件源管理入口。"""
     group = commands.add_parser("repo", help="管理九夏软件包仓库")
     actions = group.add_subparsers(dest="repo_action", required=True)
-    cmd = actions.add_parser("create", help="从 GitHub 主线构建并登记本地 Linux 软件源")
+    cmd = actions.add_parser("create", help="从 GitHub 主线或本机原生制品建立目录源")
     cmd.add_argument("name", help="当前 MEI_HOME 内的新源名")
     cmd.add_argument("--at", type=Path, required=True, help="尚不存在的目录源路径")
-    cmd.add_argument("--from-github", default="ghrah-org/ghrah", choices=["ghrah-org/ghrah"])
+    origin = cmd.add_mutually_exclusive_group()
+    origin.add_argument("--from-native", type=Path, help="Windows 原生提交与开发快照目录")
+    cmd.add_argument("--input-sha256", help="独立核对的原生输入清单摘要")
+    origin.add_argument("--from-github", default="ghrah-org/ghrah", choices=["ghrah-org/ghrah"])
     cmd.add_argument(
         "--include",
         action="append",
@@ -53,7 +67,7 @@ def register_repo(commands):
     cmd.add_argument("--base", help="要求当前默认组合匹配这个完整 SHA-256")
     cmd.add_argument("--dry-run", action="store_true", help="只预览配方和拟分配序号，不制包或写源")
     cmd.add_argument("--builder", type=Path, help="受信发行仓根，默认 GHRAH_REPO_BUILDER")
-    cmd.add_argument("--lxc-exec", type=Path, help="MXC 执行器绝对路径，默认从 PATH 查找")
+    add_executor_options(cmd)
     cmd.add_argument("--json", action="store_true")
     cmd.set_defaults(func=derive)
 
@@ -65,11 +79,11 @@ def local_directory(name: str) -> Path:
         raise ToolchainError(f"未登记的软件源 {name}")
     if (
         source.get("kind") != "directory"
-        or source["target"] != "linux-x86_64-gnu"
+        or source["target"] not in (LINUX, WINDOWS)
         or source["channel"] != "unstable"
         or source["target"] != execution_target()
     ):
-        raise ToolchainError("需要本机 Linux x86_64 GNU 的 unstable 本地目录源")
+        raise ToolchainError("需要本机的 unstable 本地目录源")
     root = Path(source["path"])
     if root.resolve(strict=True) != root or not root.is_dir():
         raise ToolchainError(f"登记路径已变化 {root}")
@@ -101,7 +115,8 @@ def _verify(root: Path, repository: str, target: str, include: list[str]) -> dic
         check_target(index, target)
         index.verify()
     rows = [*runtime.entries, *admin.entries]
-    actual = {r["id"]: {k: r[k] for k in ("version", "revision", "sha256")} for r in rows}
+    keys = ("version", "revision", "development_revision", "sha256")
+    actual = {r["id"]: {k: r[k] for k in keys if k in r} for r in rows}
     if (
         len(actual) != len(rows)
         or any(r["yanked"] for r in rows)
@@ -125,14 +140,59 @@ def _verify(root: Path, repository: str, target: str, include: list[str]) -> dic
         or any(actual[name]["sha256"] != pin for name, pin in pins.items())
     ):
         raise ToolchainError("运行组合或选装包与软件源不符")
+    if target == WINDOWS:
+        folder = root / "releases" / report["profile_sha256"]
+        origin = json.loads((folder / "origin.json").read_bytes())
+        manifest = (root / "source.json").read_bytes()
+        spec = json.loads(manifest)
+        locked_bytes = (folder / "distribution-lock.json").read_bytes()
+        requirements = (folder / "runtime-requirements.txt").read_bytes()
+        if (
+            len(runtime.entries) != 11
+            or hashlib.sha256(manifest).hexdigest() != report["input_sha256"]
+            or origin["input_sha256"] != report["input_sha256"]
+            or origin["inputs"] != spec
+            or spec["sources"] != {**report["sources"], "ghrah": report["commit"]}
+            or spec["target"] != target
+            or spec["kind"] != "native-development"
+            or spec["revision"] != assembly["profile"]["revision"]
+            or any(row["revision"] != spec["admin_revision"] for row in admin.entries)
+            or json.loads(locked_bytes) != assembly["lock"]
+            or hashlib.sha256(locked_bytes).hexdigest() != report["verified"]["members_sha256"]
+            or hashlib.sha256(requirements).hexdigest() != report["verified"]["requirements_sha256"]
+            or assembly["requirements_sha256"] != report["verified"]["requirements_sha256"]
+            or (root / ".ghrah-local-source").read_bytes()
+            != b"ghrah-local-source/1 windows-x86_64 unstable\n"
+            or json.loads(plan)["target"] != "windows-amd64"
+            or assembly["target"] != "windows-amd64"
+            or assembly["snapshot_target"] != target
+            or assembly["profile"]["sha256"] != report["profile_sha256"]
+            or any(row["target"] != target for row in rows)
+            or any(
+                pin.get("development_revision") != 1
+                or pin["target"] != target
+                or any(pin[k] != v for k, v in actual[pin["id"]].items())
+                for pin in locked
+            )
+            or any(r.get("development_revision") for r in admin.entries)
+        ):
+            raise ToolchainError("Windows 开发源标识、目标或开发序号不符")
     return report
 
 
 def create(args) -> int:
     """在新目录完成构建，登记现有同名源或覆盖目录均不允许。"""
     target = execution_target()
-    if target != "linux-x86_64-gnu":
-        raise ToolchainError("当前仅支持 Linux x86_64 GNU 本机建源")
+    native = getattr(args, "from_native", None)
+    if native is not None:
+        if target != WINDOWS or args.include or not args.wheels or not args.input_sha256:
+            raise ToolchainError("原生建源需要 Windows x64、输入摘要和依赖目录，不接受选装包")
+    elif target not in (LINUX, WINDOWS) or getattr(args, "input_sha256", None):
+        raise ToolchainError(
+            "GitHub 建源需要 Linux x86_64 GNU 或 Windows x64，不能指定原生输入摘要"
+        )
+    elif target == WINDOWS and args.include:
+        raise ToolchainError("Windows GitHub 建源只支持主版十包")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", args.name):
         raise ToolchainError("无效的软件源名称")
     if args.name in sources.configure("list")["sources"]:
@@ -148,12 +208,23 @@ def create(args) -> int:
             sys.executable,
             "-I",
             "-B",
+            "-X",
+            "utf8",
             str(script),
-            "--from-github",
-            args.from_github,
             "--out",
             str(root),
         ]
+        if native is not None:
+            command.extend(
+                [
+                    "--from-native",
+                    str(native.resolve(strict=True)),
+                    "--input-sha256",
+                    args.input_sha256,
+                ]
+            )
+        else:
+            command.extend(["--from-github", args.from_github])
         if args.wheels:
             command.extend(["--wheels", str(args.wheels.expanduser().resolve(strict=True))])
         for name in args.include:
@@ -161,6 +232,8 @@ def create(args) -> int:
         subprocess.run(command, check=True, stdout=sys.stderr)
         try:
             report = _verify(root, args.from_github, target, args.include)
+            if native is not None and report.get("input_sha256") != args.input_sha256:
+                raise ToolchainError("原生建源输入摘要不符")
         except (KeyError, TypeError, AttributeError) as exc:
             raise ToolchainError("发行工具返回的建源回执不完整") from exc
         if dest.exists() or dest.is_symlink():
@@ -188,7 +261,7 @@ def create(args) -> int:
         print(f"当前默认源 {registered['active']}")
         print(f"组合 {report['profile_sha256']}")
         for name, row in sorted(packages.items()):
-            print(f"  {name}  {row['version']} r{row['revision']}")
+            print(f"  {name}  {row['version']} r{revision_text(row)}")
     return 0
 
 
@@ -245,6 +318,7 @@ def derive_local(
     base: str | None,
     lxc_exec: Path | None,
     dry_run: bool,
+    wxc_exec: Path | None = None,
     trial_env: dict[str, str] | None = None,
 ) -> dict:
     """交给受信发行仓制包与提交，沿用本次命令实际加载的 mei 和工具链。"""
@@ -258,6 +332,8 @@ def derive_local(
 
     command = [
         sys.executable,
+        "-X",
+        "utf8",
         "-s",
         "-P",
         "-B",
@@ -273,8 +349,14 @@ def derive_local(
         command.extend(["--package", name])
     if base is not None:
         command.extend(["--base", base])
-    if lxc_exec is not None:
-        command.extend(["--lxc-exec", str(lxc_exec)])
+    for option, executor, target in (
+        ("--lxc-exec", lxc_exec, LINUX),
+        ("--wxc-exec", wxc_exec, WINDOWS),
+    ):
+        if executor is not None:
+            if execution_target() != target or not executor.is_absolute():
+                raise ToolchainError(f"{option} 需要 {target} 本机执行器的绝对路径")
+            command.extend([option, str(executor)])
     if dry_run:
         command.append("--dry-run")
     modules = [Path(m.__file__).resolve().parents[1] for m in (mei, ghrah_toolchain)]
@@ -282,7 +364,9 @@ def derive_local(
         os.environ if trial_env is None else trial_env,
         PYTHONPATH=os.pathsep.join(map(str, modules)),
     )
-    proc = subprocess.run(command, cwd=script.parents[1], env=env, capture_output=True, text=True)
+    proc = subprocess.run(
+        command, cwd=script.parents[1], env=env, capture_output=True, encoding="utf-8"
+    )
     if proc.returncode:
         raise ToolchainError(proc.stderr.strip() or f"派生失败，退出码 {proc.returncode}")
     try:
@@ -302,6 +386,7 @@ def derive(args) -> int:
         args.package,
         base=args.base,
         lxc_exec=args.lxc_exec,
+        wxc_exec=args.wxc_exec,
         dry_run=args.dry_run,
     )
     from mei.entity.revision import revision_text
@@ -342,13 +427,10 @@ def update_from_repo(instance: str, args) -> dict:
         baseline = local_directory(args.baseline_repo)
         if baseline.samefile(root):
             raise ToolchainError("跨源操作需要两个独立目录源，同源升级请省略 --baseline-repo")
-    import fcntl
 
     with ExitStack() as locks:
         for directory in sorted([baseline, root] if baseline else [root]):
-            fd = os.open(directory, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
-            locks.callback(os.close, fd)
-            fcntl.flock(fd, fcntl.LOCK_SH)
+            locks.enter_context(source_lock(directory, shared=True))
         path = _plan_path(root, args.profile_sha256)
         try:
             pin = json.loads(path.read_bytes())["assembly"]["profile"]

@@ -17,7 +17,7 @@
 
 ## 从源码制作可导入的能力包
 
-`0.3.0a9` 提供完整的离线作者命令。在空工作目录执行以下命令，可以创建一个含单位换算操作和使用说明的混合能力包。
+`0.3.0a11` 提供完整的离线作者命令。在空工作目录执行以下命令，可以创建一个含单位换算操作和使用说明的混合能力包。
 
 ```sh
 ghrah ability init demo.units --template mixed
@@ -76,9 +76,9 @@ uv pip check --python .venv/bin/python
 
 ## 从源码安装工具链用于开发
 
-`uv.lock` 按摘要锁定 `mei==0.1.0a4` 和 `ghrah-ability-format==0.3.0a0`。将配套 wheel 放入本仓 `wheelhouse/`，文件名见 [pyproject.toml](pyproject.toml)。这两个输入不随源码提交。已有同批 wheel 和本机依赖缓存时，从 `uv sync --offline --locked` 开始即可。
+`uv.lock` 按摘要锁定 `mei==0.1.0a6` 和 `ghrah-ability-format==0.3.0a0`。将配套 wheel 放入本仓 `wheelhouse/`，文件名见 [pyproject.toml](pyproject.toml)。这两个输入不随源码提交。已有同批 wheel 和本机依赖缓存时，从 `uv sync --offline --locked` 开始即可。
 
-需要自行重建时，将 `MEI_REPO` 指向 [mei 提交 2041573](https://github.com/ghrah-org/mei/commit/20415736bfed735668ad2c81c2097bc8571ab3f8) 的干净检出，`CORE_REPO` 指向 ghrah-core 提交 `9fbc8c16b9f22cb2776ad7704d18b3ad636e80f6` 的干净检出。提前准备所需的 uv 构建缓存。仅构建输入时使用这两个路径，安装后的命令不查找源码仓。
+需要自行重建时，将 `MEI_REPO` 指向 mei 提交 `856bee1f1bd02b62efc7f300b32cba1023d23b21` 的干净检出，`CORE_REPO` 指向 ghrah-core 提交 `9fbc8c16b9f22cb2776ad7704d18b3ad636e80f6` 的干净检出。提前准备所需的 uv 构建缓存。仅构建输入时使用这两个路径，安装后的命令不查找源码仓。
 
 ```sh
 export SOURCE_DATE_EPOCH=315532800
@@ -121,15 +121,65 @@ uv run --locked mei add ghrah text-editor -s --index "$MEI_HOME/repos/linux"
 
 默认构建主版和独立的管理包索引。选装编辑器入源后，单独请求 `ghrah` 仍只选择主版。源名和目录均要求未占用。创建完成才登记，首个登记自动成为默认源，已有默认源保持原样。最后两条命令分别同步和预览，不安装或更新实例。`--json` 返回来源提交、包数量、版本、修订和摘要。完整记录保存在源内的 `build-report.json`。
 
+## 从 Windows 原生制品建立开发软件源
+
+Windows x64 使用同批原生制品、干净开发快照和独立的运行依赖目录。按受信发行仓 `BUILDING.md` 中的 Windows 建源步骤准备 `$inputs`、外部核对的 `$pin`、包含 `wheels` 和 `tool-deps` 的 `$deps`，并在装有同批工具的 PowerShell 会话中执行。使用新目录，避免更改日用软件源。
+
+```powershell
+$env:MEI_HOME = "$work\client"
+ghrah repo create w2 --at "$work\source" --builder $builder --from-native $inputs --input-sha256 $pin --wheels $deps
+if ($LASTEXITCODE -ne 0) { throw "建源失败" }
+mei sync w2 --select ghrah
+if ($LASTEXITCODE -ne 0) { throw "同步失败" }
+```
+
+运行源包含十个开发成员和精确组合，管理工具在单独索引中。新源使用开发序号 1，保留提交构建原件的身份。登记前核对输入清单、包索引、成员锁、目标和运行计划。此命令不启动桌面。可用下文的本地源初始化命令安装开发桌面。
+
 ## 自动准备开发桌面
 
 新开发者可以使用发行仓提供的 Linux x86_64 GNU 引导包。核对可信摘要后运行 `python3 -IS ghrah-dev.pyz`，把 `~/.local/bin` 加入 PATH，即可执行 `ghrah-dev start`。进入组件仓修改源码后，执行 `ghrah-dev deploy`。快捷命令调用的是随引导包安装的独立工具链，等价于下文的 `ghrah env`。
 
-已安装支持开发修订的管理工具及构建依赖时，也可直接执行 `ghrah env init --from-github --builder /path/to/ghrah`。它会按发行仓脚本验签 GitHub 主线、预热当前开发环境的 uv 与 pnpm 缓存、构建本地源，并保留同一批运行依赖用于安装。该入口与手动提供 `--from-repo`、`--wheels` 互斥。已完成初始化时不会拉取新主线或重置桌面。
+Windows x64 在普通权限 PowerShell 中核对可信清单后运行 `python -IS ghrah-dev.pyz`。需要可用的 Git、GnuPG 和 curl。初始化完成后将 `$env:LOCALAPPDATA\ghrah\bin` 加入用户 PATH，打开新终端执行 `ghrah-dev status`。使用与本机兼容的引导包，首次运行需要联网。
+
+在 Linux x86_64 GNU 或 Windows x64 上，已安装支持开发修订的管理工具及构建依赖时，也可直接执行 `ghrah env init --from-github --builder /path/to/ghrah`。它会按受信发行仓脚本验签 GitHub 来源（默认 main）、预热当前开发环境的 uv 与 pnpm 缓存、构建本地源，并保留同一批运行依赖用于安装。该入口与手动提供 `--from-repo`、`--wheels` 互斥。已完成初始化时不会拉取新主线或重置桌面。
+
+## 从已登记的签名源建立开发桌面
+
+Linux x86_64 GNU 或 Windows x64 上，先用配套的 mei 登记提供开发清单的远程 unstable 源。公钥和引导工具要通过可信途径单独核实。使用私网 HTTP 时，在 `mei source add-remote` 登记命令中添加 `--allow-insecure-http`。该授权仅对登记的完整地址有效，仍须验签。使用发布方给出的完整组合摘要，开发资料、运行归档、离线 wheel 和设置页构建缓存都从同一源取得。
+
+```sh
+ghrah env init --env lan-trial --from-source lan --profile-sha256 "$PROFILE" --json
+ghrah env start --env lan-trial --json
+# 从初始化结果读取 settings_commit，检出对应的设置仓并完成修改
+ghrah env deploy --env lan-trial --component ./ghrah-agentconf-client --package agentconf-settings-web --dry-run
+ghrah env deploy --env lan-trial --component ./ghrah-agentconf-client --package agentconf-settings-web --json
+ghrah env stop --env lan-trial
+```
+
+Windows 需在普通权限交互会话中运行，目标为 `windows-x86_64`。使用同平台的离线 wheel、pnpm 存储和元数据，确保 PATH 包含受信的 `wxc-exec.exe`、Node、pnpm 和 uv。
+
+默认使用引导工具安装目录下的 `share/ghrah/builder`，也可用 `--builder` 指定已审核的发行脚本。仅接受当前有效清单列出的组合，下载期间渠道变化会中止导入。已部署的桌面可离线启动。要试用另一基线，另取环境名。开发修订保存在本地。
 
 ## 从本地源初始化持久开发桌面
 
-使用带有 `env` 子命令的工具链、Linux x86_64 GNU 和 uv。准备受信任的本地累计目录源及其对应的运行依赖 wheel 目录。在工具链源码仓内可将下列命令中的 `ghrah` 换成 `.venv/bin/ghrah`。
+Windows x64 和 Linux x86_64 GNU 都可以从本机源离线安装。准备 Python 3.15.2、uv、带有 `env` 子命令的工具链、受信任的本地累计目录源和同一平台的运行依赖 wheel。初始化期间不会下载解释器或从包索引获取 Python 依赖。
+
+Windows 在普通权限 PowerShell 中使用上文的 `$work`、`$deps` 和 `$builder`。传给 `--wheels` 的是运行依赖子目录。下面选用独立路径，新终端中沿用同一工具链和相同的 `$dev` 值。
+
+```powershell
+$dev = Join-Path $HOME '九夏 开发桌面'
+ghrah env status --env-dir $dev
+ghrah env init --env-dir $dev --from-repo "$work\source" --wheels "$deps\wheels" --builder $builder
+if ($LASTEXITCODE -ne 0) { throw "开发桌面安装失败" }
+ghrah env start --env-dir $dev
+# 可关闭此终端，在新终端执行后续命令
+$dev = Join-Path $HOME '九夏 开发桌面'
+ghrah env status --env-dir $dev
+ghrah env init --env-dir $dev
+ghrah env stop --env-dir $dev
+```
+
+Linux 可在工具链源码仓内将下列命令中的 `ghrah` 换成 `.venv/bin/ghrah`。
 
 ```sh
 ghrah env init --from-repo /path/to/linux --wheels /path/to/wheels
@@ -140,13 +190,13 @@ ghrah env stop
 
 首次初始化会复制运行源、历史、发行计划和 wheel，向独立的 mei 登记并同步 `project`，再安装 `trial`。可加 `--builder /path/to/ghrah` 保存受信发行仓路径。启动和查看状态不需要发行仓、原始输入目录或手工设置环境变量。初始化不自动启动，重复执行 `ghrah env init` 会检查已有环境。缺少依赖时用 `ghrah env init --wheels /path/to/complete-wheels` 补齐后续装。同名不同内容的 wheel、不同索引和非空无标识目录会被拒绝。
 
-默认数据目录为 `~/.local/share/ghrah/dev/default`，遵循宿主 XDG 设置。每条命令均可用 `--env NAME` 选择另一环境，或用 `--env-dir ABS` 指定外置绝对目录。外置目录每次都要指定。不要移动安装目录或直接修改 `environment.toml` 中的身份字段。用 `--json` 获取环境 ID、状态和安装代。尚未初始化时 `status` 不创建目录。
+默认数据目录在 Windows 上为 `%LOCALAPPDATA%\ghrah\dev\default`，在 Linux 上为 `~/.local/share/ghrah/dev/default`，遵循宿主 XDG 设置。每条命令均可用 `--env NAME` 选择另一环境，或用 `--env-dir ABS` 指定外置绝对目录。外置目录每次都要指定。不要移动安装目录或直接修改 `environment.toml` 中的身份字段。用 `--json` 获取环境 ID、状态和安装代。尚未初始化时 `status` 不创建目录。
 
 启动完成后打开命令输出的本机桌面链接。关掉终端后服务继续运行，新终端执行 `ghrah env start` 可复用当前进程或启动已停止的桌面。端口动态分配，重新启动后请使用新链接。停机保留模型与 MCP、项目和工作区。开发桌面的数据与日用实例分开，首次使用为空。原有 `ghrah start`、`ghrah distro` 和 `mei` 命令仍使用各自选定的安装域。
 
 ## 从当前组件一键升级开发桌面
 
-在已初始化的开发环境中，使用支持开发修订的 mei、带试验组合派生入口的受信发行仓和本机 MXC。进入组件仓根目录，例如 `ghrah-agentconf-client`，日常迭代只需执行以下命令。
+Windows x64 和 Linux x86_64 GNU 支持 `env deploy`、`env publish` 和 `env update`。在已初始化的开发环境中，使用支持开发修订的 mei、带试验组合派生入口的受信发行仓和本机 MXC。进入组件仓根目录，例如 `ghrah-agentconf-client`，日常迭代只需执行以下命令。
 
 ```sh
 ghrah env deploy
@@ -162,13 +212,57 @@ ghrah env deploy
 | 应用本地源的当前组合 | `ghrah env update` |
 | 只在源仍选中指定组合时升级 | `ghrah env update --profile-sha256 <组合摘要>` |
 
-三条命令都支持 `--env NAME`、`--env-dir ABS` 和 `--json`。发布只写环境内的本地目录源。重复构建会比较包内容，未改变的成员保留原锁。若已单独发布或上次升级中断，重复 deploy 仍会检查桌面是否已经切代。只想继续升级时直接运行 update，无需再制包。发布成功后升级失败可从回执获取组合摘要。
+三条命令都支持 `--env NAME`、`--env-dir ABS` 和 `--json`。发布只写环境内的本地目录源。重复构建会比较包内容，未改变的成员保留原锁。若只发布过，重复部署仍会比较桌面和包根。升级中断后先查 `env status`。切换开始后，`pending_update` 记录目标摘要、前后安装代和原启停状态。更早中断时从发布回执取摘要。使用相同环境的 `env update --profile-sha256 <组合摘要>` 续办，无需再制包。若源已推进，指定旧摘要会被拒绝。
 
 开发修订以源中选中的正式修订为基线。例如源为 r5、同版本配方已准备 r6 时，开发桌面将本次构建标为 r5-dev.N，保留磁盘上的 r6 和原始配方摘要。配方低于基线、超前多于一版、版本或目标不符时拒绝。原有 `repo derive` 仍要求正式修订完全一致。
 
 制包、解析和候选检查期间桌面可继续运行。只有需要切代时才短暂停机，沿用实例更新事务的快照和启动检查。原来运行的桌面会重新启动并输出新地址，原来停止的桌面继续停机。请先保存界面中未提交的编辑。没有变更时不创建安装代或重启。
 
 首次制包需按配方准备工具和离线缓存。Linux 上将已核验的 MXC 1.3.0 `lxc-exec` 放在环境的 `tools/bin` 或 PATH，也可传 `--lxc-exec /absolute/path/to/lxc-exec`。模型与 MCP 双包还需要 Python 3.15、uv、Node 和 pnpm。运行依赖 wheel 与制包缓存分开。预热时只给预热进程设置 `UV_CACHE_DIR=C/uv`、`XDG_CACHE_HOME=C`、`PNPM_HOME=C/pnpm`，其中 C 是 `~/.cache/ghrah/dev-cache/<环境 ID>`（遵循 XDG 缓存设置）。按组件的 `uv-build-constraints.txt` 在临时虚拟环境中安装构建依赖，按 Web 锁文件在受信源码副本中运行 `pnpm install --frozen-lockfile --ignore-scripts`。正式制包由 mei 在 MXC 内离线完成。保留 pnpm 的包文件和版本元数据。
+
+### Windows 设置双包
+
+在非提权交互会话使用本地目录，预留一个空闲盘符。工具链、mei 和发行仓都要支持 Windows 开发修订。在 `$dev\tools\Scripts` 放入带完整运行库的 Python 3.15.2（可执行名含 `python3.15.exe`）、uv、Node、pnpm 的原生 exe 与已核验的 MXC 1.3.0 x64 `wxc-exec.exe`。可用 `--wxc-exec` 指定其他绝对路径。与 Linux 的 `--lxc-exec` 互斥，执行器不匹配时停止。
+
+首次制包前在独立 PowerShell 会话预热。进入与基线同提交的干净设置仓副本，下面的 `$dev` 指向上文已初始化的开发目录。临时目录只存构建依赖和锁文件，预热结束后关闭这个会话。
+
+```powershell
+$state = ghrah env status --env-dir $dev --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$state.data.id) { throw "开发环境未就绪" }
+$cache = Join-Path $env:LOCALAPPDATA "ghrah\Cache\dev-cache\$($state.data.id)"
+$env:PATH = "$dev\tools\Scripts;$env:PATH"
+$env:UV_CACHE_DIR = "$cache\uv"
+$env:pnpm_config_store_dir = "$cache\pnpm\store"
+$env:pnpm_config_cache_dir = "$cache\pnpm\meta"
+$env:pnpm_config_node_linker = "hoisted"
+$env:pnpm_config_package_import_method = "copy"
+$temp = Join-Path $env:TEMP ([guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory "$temp\web\src" | Out-Null
+uv.exe pip install --no-config --only-binary :all: --python "$dev\tools\Scripts\python3.15.exe" `
+    --target "$temp\deps" -r uv-build-constraints.txt
+if ($LASTEXITCODE -ne 0) { throw "Python 构建依赖预热失败" }
+Copy-Item web\package.json,web\pnpm-lock.yaml "$temp\web"
+Copy-Item -Recurse web\src\vendor "$temp\web\src"
+Push-Location "$temp\web"
+try {
+    pnpm.exe install --ignore-scripts --frozen-lockfile
+    if ($LASTEXITCODE -ne 0) { throw "页面依赖预热失败" }
+} finally { Pop-Location }
+```
+
+新终端进入设置仓根，沿用相同的 `$dev` 和受信发行仓 `$builder`。日常用 `ghrah env deploy --env-dir $dev --builder $builder`。分开发布和升级时可逐步检查。
+
+```powershell
+ghrah env deploy --env-dir $dev --builder $builder --dry-run
+if ($LASTEXITCODE -ne 0) { throw "预览失败" }
+$result = ghrah env publish --env-dir $dev --builder $builder --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "本地发布失败" }
+$hash = $result.data.publication.profile.sha256
+ghrah env status --env-dir $dev
+ghrah env update --env-dir $dev --profile-sha256 $hash
+```
+
+若 Windows 在替换目录联接时中断，`status` 可能同时显示安装未完成和待续办摘要。带原摘要执行升级可在停机核验后补回旧指针，再继续切换。预览不会改指针。候选启动失败后先检查日志和安装代，若已回退到兼容旧代，可用 `env start` 恢复旧桌面，然后重试或发布修复。不要删除快照、修改切换记录或重新初始化数据。
 
 ## 从本地源码更新开发源
 
@@ -183,7 +277,7 @@ ghrah repo derive settings --component ../ghrah-agentconf-client \
   --package agentconf-settings-web --package ghrah-agentconf-client --json
 ```
 
-命令读取工作树，包括选区中的未提交修改。省略 `--package` 时只构建 `--component` 入口本身的单包配方，例如 `--component ../ghrah-agentconf-client/web`。点名时按发行仓的组件映射解析入口。可用 `--base` 指定预期父组合的完整摘要，`--builder` 指定发行仓，`--lxc-exec` 指定官方执行器的绝对路径。
+命令读取工作树，包括选区中的未提交修改。省略 `--package` 时只构建 `--component` 入口本身的单包配方，例如 `--component ../ghrah-agentconf-client/web`。点名时按发行仓的组件映射解析入口。可用 `--base` 指定预期父组合的完整摘要，`--builder` 指定发行仓，按平台用 `--lxc-exec` 或 `--wxc-exec` 指定官方执行器的绝对路径。
 
 开发序号分别按组合及成员的历史递增。预览不构建、不占号。未变包保留原归档，全部相同时返回 `unchanged`。发布不切换默认源、同步缓存或操作实例。取返回值的 `data.profile.sha256` 作为 `PROFILE`，在对应的隔离实例中先预览。
 
@@ -409,4 +503,4 @@ uv run ruff format --check src tests
 uv build
 ```
 
-默认测试使用临时安装域。集成测试额外执行 uv 与 pnpm 的真实组件构建。
+默认测试使用临时安装域。集成测试额外执行 uv 与 pnpm 的真实组件构建。将 `GHRAH_DESKTOP_SOURCE` 和 `GHRAH_DESKTOP_WHEELS` 分别设为本机目录源与运行依赖目录，执行 `uv run pytest -q -m integration tests/test_dev_desktop_e2e.py` 可在临时环境中复验离线安装、重复初始化和跨进程启停。

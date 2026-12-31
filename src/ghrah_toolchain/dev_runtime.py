@@ -37,6 +37,16 @@ _BINDINGS = {
 }
 
 
+def _bindings(doc: dict) -> dict:
+    # 项目与小九都通过受管模板发起模型调用，工作进程也需要同一份实例数据库。
+    if "project_agents" not in doc:
+        return _BINDINGS
+    template = doc["project_agents"].get("template")
+    if not template or template not in doc.get("templates", {}) or template in doc["services"]:
+        raise LayoutError("试验组合缺少独立的 Agent 模板")
+    return {**_BINDINGS, template: {"agentconf_db_path": DATABASE}}
+
+
 def _protected(env: DevEnvironment) -> list[str]:
     # 本机专用声明。工作区单独保留目录身份，应用数据和快照均不可挂载。
     paths = _daily_roots() | {
@@ -59,7 +69,8 @@ def _protected(env: DevEnvironment) -> list[str]:
 
 
 def _trial_layout(raw: str, env: DevEnvironment) -> str:
-    doc = tomlkit.parse(raw)
+    # 读取发行目录和复核快照必须使用相同换行，避免 CRLF 组合派生出两份摘要。
+    doc = tomlkit.parse(raw.replace("\r\n", "\n"))
     if doc.get("id") != "ghrah" or not {*_BINDINGS, "observer"} <= set(doc.get("services", {})):
         raise LayoutError("需要带 Observer、项目、模型与 MCP 服务的 ghrah 桌面组合")
     doc["id"] = TRIAL_ID
@@ -73,7 +84,7 @@ def _trial_layout(raw: str, env: DevEnvironment) -> str:
         raise LayoutError("无效的工作区保护路径")
     subject["workspace_protected_roots"] = list(dict.fromkeys([*protected, *_protected(env)]))
     projections = doc.setdefault("projections", {})
-    for service, fields in _BINDINGS.items():
+    for service, fields in _bindings(doc).items():
         rules = projections.setdefault(service, {})
         for field, path in fields.items():
             if field in settings.get(service, {}):
@@ -109,7 +120,7 @@ def assemble_trial(env: DevEnvironment) -> dict:
         out = _release(env, original["revision"])
         layout = Path(tmp) / LAYOUT
         layout.write_text(
-            _trial_layout((base / LAYOUT).read_text(encoding="utf-8"), env),
+            _trial_layout((base / LAYOUT).read_bytes().decode(), env),
             encoding="utf-8",
             newline="\n",
         )
@@ -153,13 +164,15 @@ def runtime_env(env: DevEnvironment, parent: Mapping[str, str]) -> dict[str, str
     clean = {k: v for k, v in parent.items() if k.upper() in allowed}
     result = child_env(op, clean)
     # 独立 HOME 下 uv 无法从用户安装位置发现当前解释器。
+    # Windows venv 的 python.exe 是启动器，resolve() 无法定位基础解释器。
+    python_dir = Path(sys.base_prefix) if os.name == "nt" else Path(sys.executable).resolve().parent
     result["PATH"] = os.pathsep.join(
         dict.fromkeys(
             filter(
                 None,
                 (
                     str(env.tools / ("Scripts" if os.name == "nt" else "bin")),
-                    str(Path(sys.executable).resolve().parent),
+                    str(python_dir),
                     *result.get("PATH", "").split(os.pathsep),
                 ),
             )
@@ -222,8 +235,8 @@ def _check_plan(env: DevEnvironment, release: Path) -> dict:
         protected = services["subject"]["settings"]["workspace_protected_roots"]
         if not set(_protected(env)) <= set(protected):
             raise ValueError
-        for key, fields in _BINDINGS.items():
-            service = services[key]
+        for key, fields in _bindings(plan).items():
+            service = services[key] if key in services else plan["templates"][key]
             for field, value in fields.items():
                 base = "instance" if field == "workspace_root" else "data"
                 rules = [p for p in service["projections"] if p["to"] == "/" + field]

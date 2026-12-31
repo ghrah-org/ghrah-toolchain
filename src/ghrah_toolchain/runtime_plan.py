@@ -8,6 +8,7 @@ from zipfile import ZipFile
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
+from mei.settings_modules import HOST, SETTING, settings_modules
 from packaging.specifiers import SpecifierSet
 from packaging.tags import sys_tags
 from packaging.utils import parse_wheel_filename
@@ -161,6 +162,19 @@ def _observer_plan(distribution: Distribution, root: Path) -> dict:
             "descriptor": descriptor,
             **({"placement": choice["placement"]} if "placement" in choice else {}),
         }
+    # 使用 mei 的同一规则复读交付物，避免核验后替换描述或丢失子视图。
+    selected = distribution.data.get("integrations", {}).get("observer", {})
+    catalog = settings_modules(selected, distribution.definitions, distribution.deliveries)
+    if catalog != distribution.settings_catalog:
+        raise BuildError("设置模块目录在装配前发生变化")
+    if catalog is not None:
+        mounted = {
+            (key, item["placement"]["slot"])
+            for key, item in publications.items()
+            if item.get("placement", {}).get("parent") == HOST
+        }
+        if mounted != {(row["provider"], row["slot"]) for row in catalog}:
+            raise BuildError("设置模块与挂载集合不一致")
     return publications
 
 
@@ -239,6 +253,11 @@ def assemble_runtime_plan(
     services = {key: _service_plan(distribution, key, root) for key in distribution.services}
     templates = {key: _service_plan(distribution, key, root) for key in distribution.templates}
     publications = _observer_plan(distribution, root)
+    if distribution.settings_catalog is not None:
+        services[HOST]["settings"] = {
+            **services[HOST]["settings"],
+            SETTING: distribution.settings_catalog,
+        }
     recovery = any(
         {"lifecycle", "restart"} & service.keys() for service in (services | templates).values()
     )

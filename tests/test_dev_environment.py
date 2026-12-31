@@ -355,3 +355,34 @@ def test_missing_or_redirected_registration(base, tmp_path):
     register(env, {**os.environ, "MEI_HOME": str(env.mei_home)}, path=tmp_path)
     with pytest.raises(LayoutError, match="登记"):
         resolve_operation(env, "update")
+
+
+def test_windows_local_source_operations(base, monkeypatch, tmp_path):
+    target = "windows-x86_64"
+    location = locate(bases=base)
+    config(location, target=target)
+    env = open_environment(location)
+    with pytest.raises(LayoutError, match="本机目标"):
+        resolve_operation(env, "install")
+    monkeypatch.setattr(dev_operation, "execution_target", lambda: target)
+    with pytest.raises(LayoutError, match="登记"):
+        resolve_operation(env, "install")
+    register(env, {**os.environ, "MEI_HOME": str(env.mei_home)}, target=target)
+    op = resolve_operation(env, "install")
+    child = child_env(op, os.environ)
+    assert child["MEI_HOME"] == str(env.mei_home)
+    assert child["GHRAH_HOME"] == str(env.ghrah_home)
+    assert child["UV_FIND_LINKS"] == env.wheels.as_uri()
+    assert child["UV_NO_INDEX"] == child["UV_OFFLINE"] == "1"
+    assert child["UV_PYTHON_DOWNLOADS"] == "never"
+    with pytest.raises(LayoutError, match="--builder"):
+        resolve_operation(env, "create")
+    assert resolve_operation(env, "update").args == ("trial", "--from-repo", "project")
+    build = resolve_operation(
+        env, "derive", builder=builder_at(tmp_path / "builder"), component=tmp_path / "builder"
+    )
+    child = child_env(build, {"PNPM_CONFIG_STORE_DIR": "daily", "UV_CACHE_DIR": "daily"})
+    assert child["UV_CACHE_DIR"] == str(env.cache_root / "uv")
+    assert child["pnpm_config_store_dir"] == str(env.cache_root / "pnpm/store")
+    assert child["pnpm_config_cache_dir"] == str(env.cache_root / "pnpm/meta")
+    assert "daily" not in child.values()

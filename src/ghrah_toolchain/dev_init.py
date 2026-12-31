@@ -28,6 +28,7 @@ from ghrah_toolchain.dev_environment import (
 )
 from ghrah_toolchain.dev_operation import (
     _input,
+    check_install_target,
     check_location,
     child_env,
     mei_command,
@@ -42,19 +43,13 @@ from ghrah_toolchain.toml_io import atomic_write
 
 @contextmanager
 def _lock(path: Path, *, shared=False):
-    # 目录锁与发行仓的本地源写锁兼容。空目录中不放占位文件，进程退出即解锁。
-    import fcntl
+    from ghrah_toolchain.locks import source_lock
 
-    fd = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
     try:
-        try:
-            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
-            fcntl.flock(fd, mode | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise LayoutError(f"目录正在使用，请稍后重试: {path}") from exc
-        yield
-    finally:
-        os.close(fd)
+        with source_lock(path, shared=shared, wait=False):
+            yield
+    except BlockingIOError as exc:
+        raise LayoutError(f"目录正在使用，请稍后重试: {path}") from exc
 
 
 def _identity(env: DevEnvironment) -> None:
@@ -147,7 +142,7 @@ def _install(env: DevEnvironment, digest: str) -> None:
             "--target",
             env.target,
         )
-    resolve_operation(env, "update")
+    resolve_operation(env, "install")
     if not package_store.exists(env.mei_root) or not package_store.status(env.mei_root)["revision"]:
         receipt = mei_command(env, "sync", "project", "--select", "ghrah")
         if receipt["sources"]["project"]["sha256"] != digest:
@@ -176,6 +171,7 @@ def _build_source(env: DevEnvironment) -> None:
         env.cache_root / "uv",
         env.cache_root / "pnpm",
         env.cache_root / "pnpm/store",
+        env.cache_root / "pnpm/meta",
     ):
         _ordinary(directory)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -187,6 +183,8 @@ def _build_source(env: DevEnvironment) -> None:
             [
                 sys.executable,
                 "-IB",
+                "-X",
+                "utf8",
                 op.builder / "scripts/repo_create.py",
                 "--from-github",
                 repository,
@@ -214,11 +212,11 @@ def initialize(
     wheels: str | Path | None = None,
     builder: str | Path | None = None,
     from_github: bool = False,
+    pnpm: Path | None = None,
 ) -> DevEnvironment:
     """首次导入本地源和离线依赖。再次调用不会切代、更新或启动已有桌面。"""
     target = execution_target()
-    if target != "linux-x86_64-gnu":
-        raise LayoutError("从本地目录源初始化目前仅支持 Linux x86_64 GNU")
+    check_install_target(target)
     if from_github and (source is not None or wheels is not None):
         raise LayoutError("--from-github 不与已有目录源或 --wheels 混用")
     source = _input(source, "--from-repo") if source is not None else None
@@ -282,11 +280,17 @@ def initialize(
                 staged.rename(env.wheels)
             _wheels(env.wheels)
         if installed:
-            resolve_operation(env, "update")
+            resolve_operation(env, "install")
             current = RuntimeRefManager(root=env.ghrah_home).resolve("trial")
             _check_plan(env, current.path)
         elif env.trial.data.exists() and any(env.trial.data.iterdir()):
             raise LayoutError("实例已有业务数据但缺少 current，请先恢复原安装")
+        if pnpm and not (env.cache_root / "pnpm").exists():
+            env.cache_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with tempfile.TemporaryDirectory(dir=env.cache_root) as tmp:
+                stage = Path(tmp) / "pnpm"
+                _copy_tree(pnpm, stage)
+                stage.rename(env.cache_root / "pnpm")
         if wheels:
             _cache_wheels(env, wheels, installed=installed)
         if installed:

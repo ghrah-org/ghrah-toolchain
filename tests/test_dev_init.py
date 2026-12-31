@@ -3,6 +3,7 @@
 
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +13,9 @@ from ghrah_toolchain.commands import environment
 from ghrah_toolchain.dev_environment import locate, open_environment
 from ghrah_toolchain.errors import LayoutError
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="本地目录源使用 Linux 目录锁")
+pytestmark = pytest.mark.skipif(
+    sys.platform not in {"linux", "win32"}, reason="需要受支持的开发桌面平台"
+)
 
 
 @pytest.fixture
@@ -68,6 +71,9 @@ def test_bad_inputs_before_write(location, inputs, monkeypatch):
     with pytest.raises(LayoutError, match="受信"):
         dev_init.initialize(location, **inputs, builder=inputs["source"])
     monkeypatch.setattr(dev_init, "execution_target", lambda: "windows-x86_64")
+    with pytest.raises(LayoutError, match="受信发行仓"):
+        dev_init.initialize(location, from_github=True, builder=inputs["source"])
+    monkeypatch.setattr(dev_init, "execution_target", lambda: "darwin-arm64")
     with pytest.raises(LayoutError, match="Linux"):
         dev_init.initialize(location, **inputs)
     assert not location.root.exists()
@@ -75,8 +81,10 @@ def test_bad_inputs_before_write(location, inputs, monkeypatch):
 
 def test_directory_lock_and_nonempty(location, inputs):
     location.root.mkdir(parents=True)
-    with dev_init._lock(location.root), pytest.raises(LayoutError, match="正在使用"):
-        dev_init.initialize(location, **inputs)
+    # Windows 同一线程可以重入命名互斥量。
+    with dev_init._lock(location.root), ThreadPoolExecutor(max_workers=1) as worker:
+        with pytest.raises(LayoutError, match="正在使用"):
+            worker.submit(dev_init.initialize, location, **inputs).result(timeout=5)
     assert not list(location.root.iterdir())
     (location.root / "unrelated").touch()
     with pytest.raises(LayoutError, match="不能接管"):
@@ -84,13 +92,20 @@ def test_directory_lock_and_nonempty(location, inputs):
 
 
 def test_no_redirected_archive(location, inputs):
-    (inputs["source"] / "pool/redirect").symlink_to(inputs["wheels"], target_is_directory=True)
+    try:
+        (inputs["source"] / "pool/redirect").symlink_to(inputs["wheels"], target_is_directory=True)
+    except OSError:
+        pytest.skip("当前用户不能建立符号链接")
     with pytest.raises(LayoutError, match="链接"):
         dev_init.initialize(location, **inputs)
     assert not open_environment(location).project_source.exists()
 
 
-def test_consecutive_init_resumes_without_original_files(location, inputs, monkeypatch):
+@pytest.mark.parametrize("target", ["linux-x86_64-gnu", "windows-x86_64"])
+def test_consecutive_init_resumes_without_original_files(location, inputs, monkeypatch, target):
+    monkeypatch.setattr(dev_init, "execution_target", lambda: target)
+    monkeypatch.setattr("ghrah_toolchain.dev_operation.execution_target", lambda: target)
+
     def fail(env, digest):
         raise LayoutError("中断")
 
@@ -98,7 +113,9 @@ def test_consecutive_init_resumes_without_original_files(location, inputs, monke
     with pytest.raises(LayoutError, match="中断"):
         dev_init.initialize(location, **inputs)
     env = open_environment(location)
-    assert env.root.stat().st_mode & 0o777 == 0o700
+    assert env.target == target
+    if sys.platform != "win32":
+        assert env.root.stat().st_mode & 0o777 == 0o700
     before = (env.root / "environment.toml").stat()
     (inputs["source"] / "index.json").write_text("changed")
     with pytest.raises(LayoutError, match="不同索引"):
@@ -160,7 +177,9 @@ def test_github_arguments_do_not_take_over(location, inputs):
         cli.main(["env", "init", "--from-repo", "other", "--from-github"])
 
 
-def test_signed_source_warm_and_resume(location, inputs, monkeypatch, tmp_path):
+@pytest.mark.parametrize("target", ["windows-x86_64", "linux-x86_64-gnu"])
+def test_signed_source_warm_and_resume(location, inputs, monkeypatch, tmp_path, target):
+    monkeypatch.setattr(dev_init, "execution_target", lambda: target)
     import shutil
 
     from ghrah_toolchain.commands import repo
@@ -184,6 +203,8 @@ def test_signed_source_warm_and_resume(location, inputs, monkeypatch, tmp_path):
         assert env["UV_CACHE_DIR"] == str(current.cache_root / "uv")
         assert env["PNPM_HOME"] == str(current.cache_root / "pnpm")
         assert env["pnpm_config_store_dir"] == str(current.cache_root / "pnpm/store")
+        if target == "windows-x86_64":
+            assert env["pnpm_config_cache_dir"] == str(current.cache_root / "pnpm/meta")
         assert env["MEI_HOME"] == str(current.mei_home)
         assert "MEI_INDEX" not in env
         dest = cmd[cmd.index("--out") + 1]

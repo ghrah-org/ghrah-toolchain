@@ -17,7 +17,7 @@ from ghrah_toolchain.dev_environment import DevEnvironment
 from ghrah_toolchain.errors import LayoutError
 from ghrah_toolchain.layout import DistroToml
 
-type Action = Literal["status", "create", "derive", "assemble", "update"]
+type Action = Literal["status", "create", "derive", "assemble", "install", "update"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +46,8 @@ class DevOperation:
                 )
             case "assemble":
                 return ("ghrah", "--root", str(env.mei_root))
+            case "install":
+                return ("ghrah", "--root", str(env.mei_root), "--index", str(env.project_source))
             case "update":
                 return ("trial", "--from-repo", "project")
             case "status":
@@ -65,15 +67,20 @@ def child_env(op: DevOperation, parent: Mapping[str, str]) -> dict[str, str]:
     """传给整个管理命令的独立进程环境，不直接用作运行时服务的配置。"""
     result = _clean(parent)
     env = op.environment
-    if op.action in {"create", "derive", "update"}:
+    if op.action in {"create", "derive", "install", "update"}:
         result["MEI_HOME"] = str(env.mei_home)
-    if op.action in {"status", "update", "assemble"}:
+    if op.action in {"status", "update", "assemble", "install"}:
         result["GHRAH_HOME"] = str(env.ghrah_home)
     if op.action != "status":
         result.update(UV_CACHE_DIR=str(env.cache_root / "uv"), UV_NO_CONFIG="1")
     if op.action in {"create", "derive"}:
         result.update(PNPM_HOME=str(env.cache_root / "pnpm"), XDG_CACHE_HOME=str(env.cache_root))
-    if op.action in {"assemble", "update"}:
+    if op.action in {"create", "derive"} and env.target == "windows-x86_64":
+        result.update(
+            pnpm_config_store_dir=str(env.cache_root / "pnpm/store"),
+            pnpm_config_cache_dir=str(env.cache_root / "pnpm/meta"),
+        )
+    if op.action in {"assemble", "install", "update"}:
         result.update(
             UV_OFFLINE="1",
             UV_NO_INDEX="1",
@@ -160,6 +167,11 @@ def check_location(env: DevEnvironment) -> None:
                 raise LayoutError(f"开发环境或缓存不能嵌入其他开发环境: {root}")
 
 
+def check_install_target(target: str) -> None:
+    if target not in {"linux-x86_64-gnu", "windows-x86_64"}:
+        raise LayoutError("开发桌面需要 Linux x86_64 GNU 或 Windows x64")
+
+
 def resolve_operation(
     env: DevEnvironment,
     action: Action,
@@ -168,7 +180,7 @@ def resolve_operation(
     component: str | Path | None = None,
 ) -> DevOperation:
     """优先本次显式输入，错误不回退。只读状态不要求本机构建能力。"""
-    if action not in {"status", "create", "derive", "assemble", "update"}:
+    if action not in {"status", "create", "derive", "assemble", "install", "update"}:
         raise LayoutError(f"未知开发环境操作: {action}")
     if builder is not None and action not in {"create", "derive"}:
         raise LayoutError("仅建源和派生接受 --builder")
@@ -179,8 +191,8 @@ def resolve_operation(
         return DevOperation(env, action)
     if env.target != execution_target():
         raise LayoutError(f"开发环境与本机目标不符: {env.target}")
-    if action in {"create", "derive", "update"} and env.target != "linux-x86_64-gnu":
-        raise LayoutError("当前按名操作目录源仅支持 Linux x86_64 GNU")
+    if action in {"create", "install", "derive", "update"}:
+        check_install_target(env.target)
     check_structure("target", env.target)
     check_location(env)
     trial = env.trial
@@ -203,7 +215,7 @@ def resolve_operation(
     if action == "derive":
         source = _component(component)
         env.exclude(source if source.is_dir() else source.parent.parent)
-    if action in {"create", "derive", "update"}:
+    if action in {"create", "derive", "install", "update"}:
         _project(env, creating=action == "create")
     return DevOperation(
         env,
